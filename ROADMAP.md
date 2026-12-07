@@ -35,6 +35,70 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ---
 
+### 150. `OOMPolicy=continue` in service unit + mark sessions interrupted on shutdown
+
+An OOM kill of any process inside the daemon's cgroup (e.g. a Vitest worker during a test run)
+causes systemd to stop the whole `agent-router.service` unit with `result=oom-kill` (default
+`OOMPolicy=stop`). The daemon shuts down immediately, removes in-flight worktree registrations,
+and restarts cold: recovery reports `interrupted:0` for all sessions that were alive, so they are
+never resumed.
+
+Set `OOMPolicy=continue` in `/etc/systemd/system/agent-router.service` so an OOM event in one
+process does not stop the unit. On SIGTERM (graceful shutdown), write `status: interrupted` to
+all sessions whose current status is `active` or `idle` so that the next start's recovery pass
+can offer to resume them. Add a Tier 1 test: a mock shutdown signal sets all active/idle sessions
+to `interrupted`.
+
+Note: the `OOMPolicy=continue` line requires an operator `sudo systemctl daemon-reload &&
+sudo systemctl restart agent-router` after the unit file edit lands — record this in `AGENTS.md`.
+
+- Spec: `BACKLOG.md § P2.64`
+- [ ] Complete
+
+---
+
+### 149. Remove name-guessing fallback from reaper; require registered `worktree_path`
+
+`discoverWorktree` in `src/reaper.ts` parses run-directory names (e.g.
+`20261105-022033-edit-director`) as UTC timestamps. When a prompt uses `$(date +%Y%m%d-%H%M%S)`
+(local time), the parsed name is hours off, and the reaper matches a live session's directory to a
+finished one's timestamp, deleting it mid-run. The proper fix is to require `meta.worktree_path`
+(already written at session start when the agent-router prompt uses `register_worktree`) and skip
+reaping any session that lacks it, rather than falling back to name-guessing.
+
+Change `resolveWorktreePath` in `src/reaper.ts` to return `undefined` (skip) when
+`meta.worktree_path` is absent, and remove the `discoverWorktree` call from the reap path. Keep
+`discoverWorktree` and its tests for the scan-only/dry-run audit path. Add a Tier 1 test: a
+terminal session with no `worktree_path` in meta is not reaped.
+
+- Spec: `BACKLOG.md § P2.65`
+- [ ] Complete
+
+---
+
+### 148. Verifier calls `completeSession` on verified-merged open sessions
+
+`verifySession` (`src/verify-session.ts`) writes `status: completed` and
+`termination_reason: merged` to session meta but does not call `sessionMgr.completeSession`.
+`completeSession` is the only code path that fires the grace timer and `fireOnSessionEnded`,
+which triggers the continuous runner's hand-off. If the agent's turn ends before it calls the
+`complete_session` MCP tool — for example, it received a nudge at merge time, printed a
+stopping message, and went idle — the session lingers open and the continuous runner stalls.
+The `*/45` cron skips because an active session still exists, so nothing else recovers it. The
+gap ends only when someone runs `agent-router complete-session` manually or the 60-minute
+inactivity timeout fires, whichever comes first.
+
+In `verifySession`, after writing `termination_reason: merged` to meta, check whether the
+session is still registered (not yet terminated). If it is, call
+`sessionMgr.completeSession(sessionId, 'merged')`, which starts the grace period and fires the
+hand-off. Add a Tier 1 test: a session that is verified-merged while still registered reaches
+`next session started` within the grace period without any `complete-session` CLI call.
+
+- Spec: `BACKLOG.md § P2.66`
+- [ ] Complete
+
+---
+
 ## Completed
 
 ### 135. Annotate BACKLOG.md § P2.36 as done

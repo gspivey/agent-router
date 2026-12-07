@@ -2261,3 +2261,87 @@ P2.36 to reflect the actual shipped state. Documentation-only: no code, no tests
 
 **Acceptance.** `BACKLOG.md § P2.36` carries a `✅ DONE (PRs #195, #210)` annotation. The
 ROADMAP item for this fix is ticked.
+
+---
+
+### P2.66 — Verifier calls `completeSession` on verified-merged open sessions
+
+**Problem.** When `verifySession` confirms all PRs for a session are merged, it writes
+`status: completed` and `termination_reason: merged` to session meta but returns without
+calling `sessionMgr.completeSession`. The continuous runner's hand-off fires only from
+`completeSession` (via `fireOnSessionEnded`). If the agent's turn ends before it calls the
+`complete_session` MCP tool — for example, it received a nudge at merge time, printed a
+stopping message, and went idle — the session stays open. The `*/45` cron skips it ("Active
+session already exists"), so nothing else recovers it until the 60-minute inactivity timeout
+or a manual `agent-router complete-session`.
+
+Observed: item 112 merged at 03:40:26Z; next item started 03:59:41Z (~19 min late).
+Root cause documented in `workspace/ed-pipeline-recovery/AR-CONTINUOUS-BUGS.md § 1`.
+
+**Fix.** In `verifySession` (`src/verify-session.ts`), after writing `termination_reason:
+'merged'` to meta, check whether the session is still registered (not yet terminated). If it
+is, call `sessionMgr.completeSession(sessionId, 'merged')` — the same path the CLI uses —
+so the grace period and hand-off run immediately. This requires `verifySession` to accept a
+`sessionMgr` reference.
+
+**Tests.** Tier 1: a session verified-merged while still registered reaches
+`Continuous runner: next session started` within the grace period without any
+`complete-session` CLI call.
+
+**Acceptance.** ROADMAP item 148 is ticked.
+
+---
+
+### P2.65 — Remove name-guessing fallback from reaper; require registered `worktree_path`
+
+**Problem.** `discoverWorktree` in `src/reaper.ts` parses run-directory names (e.g.
+`20261105-022033-edit-director`) as UTC timestamps via `Date.UTC(...)` (line 81). When a
+prompt uses `$(date +%Y%m%d-%H%M%S)` (local time, EST = UTC-5), the parsed timestamp is 5
+hours off. This creates a 10-minute "kill window" 5 hours after each session ends, during
+which any currently-live session whose directory was created 5 hours later is matched and
+deleted. Mitigation (applied 2026-11-05): active prompts now use `date -u`. The underlying
+code hazard remains.
+
+Root cause in `workspace/ed-pipeline-recovery/AR-CONTINUOUS-BUGS.md § 4`.
+
+**Fix.** Change `resolveWorktreePath` in `src/reaper.ts`: return `undefined` (skip) when
+`meta.worktree_path` is absent or empty, instead of falling back to `discoverWorktree`. Keep
+`discoverWorktree` available for the scan-only/dry-run audit path only. Agents already write
+`worktree_path` via the `register_worktree` MCP tool (called from the prompt's setup section);
+sessions that never registered a path are not reaped.
+
+**Tests.** Tier 1: a terminal session with no `worktree_path` in meta is skipped by the
+reaper. Existing `discoverWorktree` unit tests continue to pass (function still exists).
+
+**Acceptance.** ROADMAP item 149 is ticked.
+
+---
+
+### P2.64 — `OOMPolicy=continue` in service unit + mark sessions interrupted on shutdown
+
+**Problem.** An OOM kill of any process inside the daemon's cgroup (e.g. a Vitest worker
+during a test run inside a session) causes systemd to stop `agent-router.service` with
+`result=oom-kill` (default `OOMPolicy=stop`). The daemon shuts down, removes in-flight
+worktree registrations, and restarts cold. Recovery reports `interrupted:0` for all sessions
+that were alive, so none are resumed. Observed: session 16a413f6 (item 128) lost ~1000
+committed lines because the service was reaped mid-push.
+
+Root cause in `workspace/ed-pipeline-recovery/AR-CONTINUOUS-BUGS.md § 5`.
+
+**Fix.** Two parts:
+
+1. **Systemd unit**: add `OOMPolicy=continue` to
+   `/etc/systemd/system/agent-router.service`. This requires an operator
+   `sudo systemctl daemon-reload && sudo systemctl restart agent-router` after the file
+   is updated. Document the reload step in `AGENTS.md` under "Deployment".
+
+2. **Graceful shutdown**: in the SIGTERM handler in `src/index.ts`, before stopping,
+   iterate all registered sessions and write `status: interrupted` to those whose current
+   status is `active` or `idle`. The next start's recovery pass will offer to resume them.
+
+**Tests.** Tier 1: a mock SIGTERM transitions all active/idle sessions to `interrupted`
+status. The existing recovery test (`status: interrupted` → resume offered) already covers
+the restart side.
+
+**Acceptance.** ROADMAP item 150 is ticked. `AGENTS.md` documents the daemon-reload step.
+`OOMPolicy=continue` is present in the installed unit file.
