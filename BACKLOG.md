@@ -3392,3 +3392,110 @@ until the reaper's delayed sweep (AR-7).
   it ends.
 
 **Acceptance.** ROADMAP item 156 is ticked. `npm run typecheck` and `npm test` pass.
+
+---
+
+### P2.73 — Pacing-aware spawning gate
+
+**Why this exists.** The daemon should respect rate-limit and rate-window signals from `claude-pacing.json` before creating new agent sessions, preventing the agent-router from burning a 5-hour window in one burst and stalling afterwards. It mirrors the held phase pattern (item 155) and builds on retry/backoff & pending timers (item 151). Local-model spawns via the `opencode` adapter are exempt — they do not consume Claude quota and should not be paced.
+
+**What changes.**
+
+- **New file: `src/pacing-gate.ts`** — pure helpers only, no I/O on construction:
+  - `loadPacingState(filePath: string): PacingState | null` — reads the JSON file; returns `{ pct_5h, pct_7d, t }` or `null` when the file is missing, not valid JSON, or stale (`t` more than 30 minutes from `Date.now()`). When stale, emits a WARN log but returns `null` (do NOT block).
+  - `isPacingBlocked(pacing: PacingState | null, thresholds: PacingThresholds): boolean` — returns `true` when `pct_5h !== undefined && pct_5h >= thresholds.pauseAt5h` OR `pct_7d !== undefined && pct_7d >= thresholds.pauseAt7d`. Returns `false` otherwise (including when pacing is `null`).
+- **`src/config.ts`**: add `pacing?: { pauseAt5h: number; pauseAt7d: number; pacingFilePath: string }` to the top-level config type. Defaults: `pauseAt5h = 0.90`, `pauseAt7d = 0.90`, `pacingFilePath = '/home/agentrouter/.kiro/crew/workspace/claude-pacing.json'`.
+- **`src/continuous-runner.ts`** `startRun` and `_continueRun`: before `sessionMgr.createSession()`, call the pacing gate. If the adapter name is `'opencode'`, skip the gate entirely. If blocked, set `state.phase = 'held_pacing'`, log the blocking metric(s), and schedule a `setTimeout(10 * 60 * 1000)` that re-reads the pace file and either resumes (phase back to `fetching`) or stays held.
+- **`src/index.ts`** `handleCronFire`: in the one-shot path (else branch), call the pacing gate before `sessionMgr.createSession`; if blocked and adapter is not `'opencode'`, log a WARN and return early (skip this cron fire). Opencode one-shot sessions proceed unblocked.
+- `agent-router ls` display: when `phase === 'held_pacing'`, print `held_pacing` in the Phase column alongside `held_disk_low`.
+
+**Mini spec.**
+
+- `loadPacingState(filePath)`:
+  - Returns `{ pct_5h, pct_7d, t }` for a well-formed file.
+  - Returns `null` when the file does not exist, is not valid JSON, or `t` is stale (> 30 min).
+  - Stale files emit a WARN log line but never block the run.
+  - The human-readable `reset_5h` / `reset_7d` strings are never parsed; exposed only via logging.
+- `isPacingBlocked(pacing, thresholds)`:
+  - `true` when `pct_5h >= pauseAt5h` (default 0.90), or `pct_7d >= pauseAt7d` (default 0.90).
+  - `false` when either metric is below threshold, or pacing is `null`.
+- `_continueRun` pacing gate:
+  - Before `sessionMgr.createSession()`: call `loadPacingState`, then `isPacingBlocked`.
+  - If blocked and adapter is not `'opencode'`: set `phase = 'held_pacing'`, log, schedule a 10-minute re-check timer.
+  - The `held_pacing` phase is treated like `held_disk_low` by the phase loop: no spawn, no `createSession`, no `items_completed` update.
+  - When the 10-minute re-check fires and pacing is no longer blocked, resume normally (phase → `fetching`).
+- `handleCronFire` one-shot pacing gate:
+  - Same gate call before `sessionMgr.createSession()`.
+  - If blocked and adapter is not `'opencode'`: log WARN, return early.
+- Config defaults: `pauseAt5h = 0.90`, `pauseAt7d = 0.90`, `pacingFilePath = '/home/agentrouter/.kiro/crew/workspace/claude-pacing.json'`.
+
+- Tier 1 (unit):
+  - `loadPacingState` returns `{ pct_5h: 0.5 }` for a well-formed file, `null` for missing file, `null` for stale `t`, `null` for invalid JSON.
+  - `isPacingBlocked` returns `true` when `pct_5h >= 0.90`, `true` when `pct_7d >= 0.90`, `false` when both below thresholds, `false` when pacing data is `null`.
+- Tier 2 (full daemon with fakes):
+  - Spin up the daemon with `sessionMgr` replaced by a `FakeSessionManager`; supply a fixed `claude-pacing.json` where `pct_5h = 0.95`.
+  - Start a continuous run via `handleCronFire`: assert phase transitions to `held_pacing`, assert no `createSession` call is made, assert a 10-minute re-check timer fires in mocked time.
+  - After the re-check, mutate the pacing file so `pct_5h = 0.40`: assert the daemon resumes (phase changes to `pending` → `spawning` → `session_active`).
+  - Test one-shot cron path with pacing blocked: assert `createSession` is never called, a WARN log is emitted.
+  - Test missing/stale pacing file: assert the run proceeds unblocked (no pause) and a WARN log is emitted.
+  - Test `agent-router ls` prints `held_pacing` when the run is in that phase.
+  - Test opencode spawns are exempt from pacing (proceed even when pacing blocks).
+
+**Acceptance.** ROADMAP item 157 is ticked. `npm run typecheck` and `npm test` pass.
+
+---
+
+### P2.74 — opencode adapter for local model routing
+
+**Why this exists.** A repo or a single ROADMAP item needs to be routed to a local model (omlx Qwen) without direct HTTP access to an external API. The `opencode run` binary is invoked through a gate command (e.g. `qwen_gate.sh`) that serialises access via `flock`, and the daemon waits on the gate lock while emitting a notification to keep the session alive. Because each prompt requires a full `opencode run --format json` process, this adapter trades concurrency for simplicity and isolation. The 65K-token context limit constrains such items: they must be small (per-host one-word reply already uses ~16.5K input tokens).
+
+**What changes.**
+
+- **New file: `src/adapters/opencode.ts`** — `createOpenCodeAdapter(deps: OpenCodeAdapterDeps): AgentAdapter` implementing `AgentAdapter`:
+  - `capabilities()` returns `{ events: ['session.start', 'tool.post', 'turn.end', 'session.end'], perToolMatching: false }` (opencode hooks cannot match per-tool).
+  - `spawn(opts: SpawnOpts)` returns an `ACPClient` that:
+    - Runs `opencode run --format json` gated through `deps.gateCommand` (a string like `qwen_gate.sh`).
+    - On the first prompt per logical session, spawns a new process; on subsequent prompts, resumes with `--session <id>`.
+    - Parses every JSON event line from stdout: each line has a top-level `"sessionID"`. Supported event types: `step_start`, `text`, `step_finish` (with token counts), `tool_use`, `error`.
+    - Emits a notification event while the gate lock is held, resetting the inactivity timer so the daemon does not kill the session.
+    - Exposes `kill()` that terminates the underlying process regardless of gate state.
+  - `installHooks(opts: InstallHooksOpts)` — no-op (log + return; opencode does not support ACP hooks).
+  - `uninstallHooks(opts?: { sessionId?: string })` — no-op.
+- **`src/config.ts`**: extend `RepoAdapterConfig.type` to include `'opencode'`; add optional fields `model: string` and `gateCommand?: string` to `RepoAdapterConfig`. In the existing parsing block, accept `type === 'opencode'` and validate:
+  - `model` is a non-empty string.
+  - `gateCommand` is a non-empty string when present.
+- **`src/index.ts`**: in `buildAdapterMap`, add an `else if (repo.adapter.type === 'opencode')` branch that constructs `OpenCodeAdapterDeps` with `model`, optional `gateCommand`, and `log`, then calls `createOpenCodeAdapter`.
+- **`src/roadmap.ts`**: no semantic changes (item 156 already handles `- [ ] Complete` lines with optional ` · PR: ...` suffix), but note that `opencode`-routed items must fit within 65K tokens (~16.5K pre-work overhead on this host). Per-item override: extend the ` · PR: ...` suffix parsing in `src/roadmap.ts` to accept an optional `opencode` tag (e.g. `- [ ] … · PR: #123 opencode`), so a single item can override the repo-level adapter. The daemon must find the first open item BEFORE spawning, and store the chosen adapter name in session metadata so restart resume uses the same adapter.
+- **`src/acp.ts`**: `McpServerEntry` is reused verbatim; the `opencode` adapter translates each entry into `OPENCODE_CONFIG_CONTENT` JSON (an object mapping server names to `command`/`args`/`env` structures) as the single environment variable holding the full MCP config.
+- **`src/index.ts`**: before spawning an opencode session, the daemon resolves the first open ROADMAP item (using `parseRoadmap`, now considering the optional per-item override tag from the suffix) and records the chosen adapter name in session metadata, so restart resume uses the same `opencode` adapter.
+
+**Mini spec.**
+
+- `src/adapters/opencode.ts`:
+  - `createOpenCodeAdapter(deps)` returns an `AgentAdapter` with `name = 'opencode'`.
+  - `capabilities()`: `{ events: ['session.start', 'tool.post', 'turn.end', 'session.end'], perToolMatching: false }`.
+  - `spawn(opts)`: returns an `ACPClient` wrapping a gated `opencode run --format json` process. On first prompt per session, spawns a new process; on subsequent prompts, resumes via `--session <id>`. Parses JSON event lines from stdout. Emits notifications while gate-waiting. `kill()` terminates the process.
+- `src/config.ts` validation for `opencode`:
+  - When `repo.adapter.type === 'opencode'`, `repo.adapter.model` must be a non-empty string.
+  - `repo.adapter.gateCommand` is validated as a non-empty string when present.
+- `src/index.ts` `buildAdapterMap`:
+  - `else if (repo.adapter.type === 'opencode')` branch constructs and returns the opencode adapter.
+- `src/roadmap.ts` per-item override:
+  - The suffix of `- [ ] Complete · PR: ...` may contain an `opencode` tag (case-insensitive, e.g. `opencode` or `OPENCODE`) as the last whitespace-delimited token.
+  - When present, the override takes priority over the repo-level adapter config for this item only.
+  - The override tag is stored in the `adapter` field of the session metadata on spawn.
+- Session metadata persistence:
+  - The chosen adapter name (either from repo config or per-item override) is stored in `meta.json` under a new `adapter` field.
+  - On daemon restart, resume uses this field to select the correct adapter factory.
+
+- Tier 1 (unit):
+  - `createOpenCodeAdapter` returns an adapter with correct `name`, `capabilities()`, and stub `installHooks`/`uninstallHooks`.
+  - Config parser accepts `opencode` type with valid `model` and optional `gateCommand`; rejects missing `model`, empty `model`, or present-but-empty `gateCommand`.
+  - `parseRoadmap` recognizes `opencode` tag in the suffix and overrides the repo adapter for that item only.
+- Tier 2 (full daemon with fakes):
+  - Spin up the daemon with `opencode` adapter selected at repo level: assert `buildAdapterMap` returns an opencode adapter, assert the spawn process is launched with correct args.
+  - Test per-item override: a roadmap item with `opencode` in the suffix overrides a non-opencode repo adapter; assert the spawned session metadata contains `adapter: 'opencode'`.
+  - Test daemon restart resume: after stopping and restarting, a session with `adapter: 'opencode'` in metadata spawns via the opencode adapter.
+  - Test gate-wait notification: while the gate command blocks, the adapter emits periodic notifications that reset the inactivity timer.
+
+**Acceptance.** ROADMAP item 158 is ticked. `npm run typecheck` and `npm test` pass.

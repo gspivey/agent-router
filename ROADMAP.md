@@ -222,6 +222,24 @@ continuous run does not spawn the next item.
 
 ---
 
+### 157. Pacing-aware spawning gate
+
+The daemon reads a configurable pacing file (default `/home/agentrouter/.kiro/crew/workspace/claude-pacing.json`: `pct_5h`, `pct_7d`, `level`, `reset_5h`) before every spawn — cron fire, continuous-next-item, retry. At or above `pauseAt5h` (default 0.90) it holds the run as `held_pacing` and re-checks every 10 min, resuming on its own. A weekly budget guard works the same way. At or above `pauseAt7d` the run is also held. The aim is to spread sessions across the 5-hour window instead of burning it and stalling. Show the hold in `ls`. If the file is missing or stale, don't block; log a warning. Opencode spawns are exempt — local model, no Claude quota. Tier 1: pure helpers in `src/pacing-gate.ts`. Tier 2: full daemon with fakes, timing checks, and opencode exemption.
+
+- Spec: `BACKLOG.md § P2.73`
+- [ ] Complete · PR: —
+
+---
+
+### 158. opencode adapter for local model routing
+
+A new adapter type `opencode` (next to `claude-code` and `kiro` in `src/adapters`) that runs `opencode run --model <provider/model>`, so a repo or a single item can be routed to local Qwen (omlx). Calls are serialized through a configurable gate command (e.g. `qwen_gate.sh`), with no direct HTTP to the model. The adapter returns an `ACPClient` that runs one gated `opencode run --format json` per prompt and continues with `--session <id>`. Every JSON event has a top-level `sessionID`. Per-repo `adapter` config in the daemon config, plus an optional per-item override tag in the ROADMAP ` · PR: ...` suffix (e.g. ` · PR: — opencode`). Note the 65K-token context limit as a constraint: such items must be small. Per-item override is parsed in `src/roadmap.ts`, not `src/config.ts`. The chosen adapter name is stored in session metadata so restart resume uses it. Tier 1: adapter factory, config validation, roadmap parsing. Tier 2: spawn, per-item override, restart resume, gate-wait notification.
+
+- Spec: `BACKLOG.md § P2.74`
+- [ ] Complete · PR: —
+
+---
+
 ## Completed
 
 ### 147. Add client test outcomes to CI PR report
