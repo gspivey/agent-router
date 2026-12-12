@@ -3040,3 +3040,106 @@ comment cannot tell whether the client checks failed — it must look at the raw
 - `npm run typecheck` passes (no daemon code changes).
 - `npm test` passes with the new Tier 1 test cases.
 - The `ci-report.sh` script exits 0 in all cases (report generation never fails the workflow).
+
+---
+
+### P2.64 — Resume sessions after a daemon stop; document `OOMPolicy=continue`
+
+**Why this exists.** An OOM kill of any process inside the daemon's cgroup (e.g. a Vitest
+worker during a test run inside a session) makes systemd stop `agent-router.service` with
+`result=oom-kill` (default `OOMPolicy=stop`). The shutdown path then marks every live session
+`status: abandoned`, `termination_reason: shutdown` (`src/session-mgr.ts` `shutdown()`), and
+the startup scan `resumeSessions()` reloads only sessions still `active`, so none resume even
+though `kiro_session_id` persistence (operator-controls task 3.1) exists for exactly this.
+Observed: session 16a413f6 (item 128) lost ~1000 committed lines when the service was reaped
+mid-push (`AR-CONTINUOUS-BUGS.md § 5`).
+
+**What changes.**
+
+- `src/session-files.ts`: add optional `shutdown_at?: number` to `SessionMeta`.
+- `src/session-mgr.ts` `shutdown()`: for both the idle and the drained/force-killed busy
+  branches, a session whose meta has a non-empty `kiro_session_id` gets
+  `updateMeta({ shutdown_at })` and keeps `status: 'active'`; `fireOnSessionEnded` is **not**
+  called for it. Sessions without a `kiro_session_id` keep today's `abandoned/shutdown`
+  handling. Worktree removal is skipped for sessions left resumable.
+- `resumeSessions()`: unchanged, except it clears `shutdown_at` on a successful resume.
+- `README.md`: an "OOM resilience" note under the daemon setup: `sudo systemctl edit
+  agent-router`, add `[Service]` / `OOMPolicy=continue`, then `sudo systemctl daemon-reload &&
+  sudo systemctl restart agent-router`. The unit file lives outside the repo, so this step is
+  the operator's.
+
+**Mini spec.**
+
+- Tier 1: `shutdown()` with one resumable and one non-resumable session leaves the first
+  `active` with `shutdown_at` set and no `onSessionEnded` call, and the second `abandoned` with
+  `termination_reason: shutdown`.
+- Tier 2: start a daemon with a fake adapter session that has a `kiro_session_id`, send
+  SIGTERM, restart; the session is reloaded via `session/load` and accepts a new prompt.
+
+**Acceptance.** ROADMAP item 150 is ticked. `npm run typecheck` and `npm test` pass. README
+documents the `OOMPolicy=continue` drop-in and reload step.
+
+---
+
+### P2.65 — Reaper uses only registered worktree paths (no name-guessing)
+
+**Why this exists.** `discoverWorktree` in `src/reaper.ts` parses run-directory names (e.g.
+`20261105-022033-edit-director`) as UTC via `Date.UTC(...)` (line 81). When a prompt uses
+`$(date +%Y%m%d-%H%M%S)` (local time, EST = UTC-5), the parsed time is 5 hours off, creating a
+window 5 hours after each session ends in which a live session's directory can be matched to a
+finished session and deleted. `resolveWorktreePath` (lines 283-287) falls back to
+`discoverWorktree`, and `backfill()` (lines 406-445) persists the guessed path into
+`meta.worktree_path`, after which the reap path treats it as registered. Prompts were switched
+to `date -u` on 2026-11-05 as a mitigation; the code hazard remains
+(`AR-CONTINUOUS-BUGS.md § 4`).
+
+**What changes.**
+
+- `resolveWorktreePath`: return `null` when `meta.worktree_path` is absent or empty; no
+  `discoverWorktree` fallback. Sessions that never called `register_worktree` are not reaped.
+- `backfill()`: log each discovered candidate (`Reaper backfill candidate`, with session id and
+  path) and do **not** write it to meta.
+- `discoverWorktree` stays exported with its existing tests, used only by the backfill log.
+
+**Mini spec.**
+
+- Tier 1: a terminal session with no `worktree_path` is skipped by the reap sweep;
+  `backfill()` leaves `meta.json` byte-identical; existing `discoverWorktree` tests pass.
+- Tier 2: with a finished session lacking `worktree_path` and a live session whose run-dir
+  name equals the finished session's UTC-shifted time, a sweep deletes nothing.
+
+**Acceptance.** ROADMAP item 149 is ticked. `npm run typecheck` and `npm test` pass.
+
+---
+
+### P2.66 — Verifier calls `completeSession` on verified-merged open sessions
+
+**Why this exists.** When `verifySession` (`src/verify-session.ts`) confirms every PR of a
+session merged, it writes `status: completed` and `termination_reason: merged` and returns. The
+continuous runner's hand-off fires only from `sessionMgr.completeSession` (via
+`fireOnSessionEnded`). If the agent's turn ends before it calls the `complete_session` MCP tool
+(it got a nudge at merge time, printed a stopping message and went idle), the session stays
+registered. The cron skips ("Active session already exists for repo"), so nothing recovers it
+until the 60-minute inactivity timeout or a manual `agent-router complete-session`. Observed:
+item 112 merged at 03:40:26Z, next item started 03:59:41Z (`AR-CONTINUOUS-BUGS.md § 1`).
+
+**What changes.**
+
+- `createVerifier` deps gain an optional `onVerifiedMerged?: (sessionId: string) => void`.
+  After writing `termination_reason: 'merged'`, the verifier calls it.
+- `src/index.ts`: the verifier is built (line 699) before the session manager (line 834), so
+  pass a late-bound callback that calls `sessionMgr.completeSession(sessionId, 'merged')` when
+  `sessionMgr` has the session registered. `completeSession` already skips its own meta write
+  when the verifier wrote terminal meta (`verifierWroteTerminal`).
+- Write-idempotence holds: a second verify of the same session does not call the callback
+  (the existing early return on a set `termination_reason`).
+
+**Mini spec.**
+
+- Tier 1: verifier calls `onVerifiedMerged` exactly once on an all-merged verify, not on
+  `closed_without_merge`, not on the idempotent second call.
+- Tier 2: a fake agent whose PR merges and which then goes idle without calling
+  `complete_session` reaches `Continuous runner: next session started` within the grace period,
+  with no CLI call.
+
+**Acceptance.** ROADMAP item 148 is ticked. `npm run typecheck` and `npm test` pass.

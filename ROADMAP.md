@@ -33,6 +33,68 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
+### 148. Verifier calls `completeSession` on verified-merged open sessions
+
+`verifySession` (`src/verify-session.ts`, built by `createVerifier` at `src/index.ts:699`) writes
+`status: completed` and `termination_reason: merged` to session meta and returns, but does not
+call `sessionMgr.completeSession`. `completeSession` (`src/session-mgr.ts:1318`) is the only
+path that starts the grace timer and fires `onSessionEnded` (`src/index.ts:842`), which drives
+the continuous runner's hand-off. If the agent's turn ends before it calls the
+`complete_session` MCP tool (it got a nudge at merge time, printed a stopping message and went
+idle), the session lingers and the continuous runner stalls until the 60-minute inactivity
+timeout or a manual `agent-router complete-session`. Give `createVerifier` a late-bound
+`onVerifiedMerged(sessionId)` callback (the verifier is constructed before the session
+manager, so it cannot take `sessionMgr` directly) that calls
+`sessionMgr.completeSession(sessionId, 'merged')` when the session is still registered;
+`completeSession` already tolerates verifier-written terminal meta (`verifierWroteTerminal`,
+`src/session-mgr.ts:1366`). Tier 1: the callback fires once for a registered session and not
+for an already-terminated one. Tier 2: a fake agent that goes idle after its PR merges without
+calling `complete_session` is completed and the continuous runner starts the next session
+within the grace period.
+
+- Spec: `BACKLOG.md § P2.66`
+- [ ] Complete · PR: —
+
+---
+
+### 149. Reaper uses only registered worktree paths (no name-guessing)
+
+`resolveWorktreePath` (`src/reaper.ts:283-287`) falls back to `discoverWorktree`, which parses
+run-directory names such as `20261105-022033-edit-director` as UTC (`Date.UTC`, line 81). When a
+prompt names the directory with local time, the parsed time is hours off and the reaper can
+match a live session's directory to a finished session and delete it mid-run. `backfill()`
+(lines 406-445) makes this worse: it writes the guessed path into `meta.worktree_path`, after
+which the reap path treats it as registered. Make `resolveWorktreePath` return `null` (skip)
+when `meta.worktree_path` is absent or empty, and change `backfill()` to log candidates
+without writing them to meta. Keep `discoverWorktree` and its tests for that audit log. Tier 1:
+a terminal session with no `worktree_path` is not reaped; `backfill()` leaves meta unchanged.
+Tier 2: a daemon with a finished session lacking `worktree_path` and a live session's run dir
+whose name matches the UTC-shifted time does not delete the live dir on a sweep.
+
+- Spec: `BACKLOG.md § P2.65`
+- [ ] Complete · PR: —
+
+---
+
+### 150. Resume sessions after a daemon stop; document `OOMPolicy=continue`
+
+An OOM kill of any process in the daemon's cgroup (e.g. a Vitest worker in a session) makes
+systemd stop `agent-router.service` (default `OOMPolicy=stop`). The SIGTERM shutdown path
+(`src/session-mgr.ts` `shutdown()`, ~line 1634) then writes `status: abandoned`,
+`termination_reason: shutdown` to every live session, and the startup scan
+`resumeSessions()` (line 1532) only reloads sessions still `active`, so nothing resumes.
+In `shutdown()`, leave a session that has a `kiro_session_id` as `status: active` (stamp a new
+optional `shutdown_at` in `SessionMeta`) so the existing resume scan reloads it; sessions with
+no `kiro_session_id` keep today's `abandoned/shutdown`. `onSessionEnded` must not fire for a
+session left resumable. In `README.md`, document the operator step
+`sudo systemctl edit agent-router` with `[Service] OOMPolicy=continue`, then
+`sudo systemctl daemon-reload && sudo systemctl restart agent-router`. Tier 1: shutdown leaves
+resumable sessions `active` with `shutdown_at` and abandons the rest. Tier 2: a daemon stopped
+and restarted with a resumable fake session resumes it via `session/load`.
+
+- Spec: `BACKLOG.md § P2.64`
+- [ ] Complete · PR: —
+
 ---
 
 ## Completed
