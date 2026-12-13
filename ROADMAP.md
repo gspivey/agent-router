@@ -33,6 +33,288 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
+### 148. Verifier calls `completeSession` on verified-merged open sessions
+
+`verifySession` (`src/verify-session.ts`, built by `createVerifier` at `src/index.ts:699`) writes
+`status: completed` and `termination_reason: merged` to session meta and returns, but does not
+call `sessionMgr.completeSession`. `completeSession` (`src/session-mgr.ts:1335`) is the only
+path that starts the grace timer and fires `onSessionEnded` (`src/index.ts:259`), which drives
+the continuous runner's hand-off. If the agent's turn ends before it calls the
+`complete_session` MCP tool (it got a nudge at merge time, printed a stopping message and went
+idle), the session lingers and the continuous runner stalls until the 60-minute inactivity
+timeout or a manual `agent-router complete-session`. Give `createVerifier` a late-bound
+`onVerifiedMerged(sessionId)` callback (the verifier is constructed before the session
+manager at `src/index.ts:776`, so it cannot take `sessionMgr` directly) that calls
+`sessionMgr.completeSession(sessionId, 'merged')` when the session is still registered;
+`completeSession` already tolerates verifier-written terminal meta (`verifierWroteTerminal`,
+`src/session-mgr.ts:1366`). A `completing` flag is set **before** `await verify()` in
+`completeSession` and in the inactivity watchdog path; `onVerifiedMerged` is a no-op when the
+flag is set. Tier 1: (a) agent `complete_session` on a merged PR triggers exactly one
+`completeSession` and one `onSessionEnd`; (b) an inactivity-path verify sets the flag but
+does not call the callback. Tier 2: a fake agent that goes idle after its PR merges without
+calling `complete_session` is completed and the continuous runner starts the next session
+within the grace period.
+
+- Spec: `BACKLOG.md § P2.66`
+- [ ] Complete · PR: —
+
+---
+
+### 149. Reaper uses only registered worktree paths (no name-guessing)
+
+`resolveWorktreePath` (`src/reaper.ts:283-287`) falls back to `discoverWorktree`, which parses
+run-directory names such as `20261105-022033-edit-director` as UTC (`Date.UTC`, line 81). When a
+prompt names the directory with local time, the parsed time is hours off and the reaper can
+match a live session's directory to a finished session and delete it mid-run. `backfill()`
+(lines 406-445) makes this worse: it writes the guessed path into `meta.worktree_path`, after
+which the reap path treats it as registered. Make `resolveWorktreePath` return `null` (skip)
+when `meta.worktree_path` is absent or empty, and change `backfill()` to log candidates
+without writing them to meta. Keep `discoverWorktree` and its tests for that audit log. Tier 1:
+a terminal session with no `worktree_path` is not reaped; `backfill()` leaves meta unchanged.
+Tier 2: a daemon with a finished session lacking `worktree_path` and a live session's run dir
+whose name matches the UTC-shifted time does not delete the live dir on a sweep. Sessions that
+never called `register_worktree` are now never reaped; that is accepted because 155's disk-hold
+and preflight act as the backstop (disk below threshold stops the continuous run, and an
+operator monitors). Paths that past `backfill()` runs already guessed and wrote into
+`meta.worktree_path` stay trusted after this fix — those are terminal sessions matched long ago,
+so the risk is small.
+
+- Spec: `BACKLOG.md § P2.65`
+- [ ] Complete · PR: —
+
+---
+
+### 150. Resume sessions after a daemon stop; document `OOMPolicy=continue`
+
+An OOM kill of any process in the daemon's cgroup (e.g. a Vitest worker in a session) makes
+systemd stop `agent-router.service` (default `OOMPolicy=stop`). The SIGTERM shutdown path
+(`src/session-mgr.ts` `shutdown()`, ~line 1634) then writes `status: abandoned`,
+`termination_reason: shutdown` to every live session, and the startup scan
+`resumeSessions()` (line 1532) only reloads sessions still `active`, so nothing resumes.
+In `shutdown()`, leave a session that has a `kiro_session_id` as `status: active` (stamp a new
+optional `shutdown_at` in `SessionMeta`) so the existing resume scan reloads it; sessions with
+no `kiro_session_id` keep today's `abandoned/shutdown`. `onSessionEnded` must not fire for a
+session left resumable. In `README.md`, document the operator step
+`sudo systemctl edit agent-router` with `[Service] OOMPolicy=continue`, then
+`sudo systemctl daemon-reload && sudo systemctl restart agent-router`. Tier 1: shutdown leaves
+resumable sessions `active` with `shutdown_at` and abandons the rest. Tier 2: a daemon stopped
+and restarted with a resumable fake session resumes it via `session/load`.
+
+After a successful resume of a session that has `shutdown_at` (i.e. the
+OOM-resume path), inject one `router` prompt: *"The daemon restarted while you were working.
+Check `git status` in your worktree and continue the current item."* The test-side Tier 2
+asserts this prompt arrives without the test injecting one. Add `resume_count` to
+`SessionMeta` (initialised to `0` or `undefined`). If `resume_count` is already >= 2, abandon
+the session without resuming (write `status: abandoned`, `termination_reason:
+terminated_by_restart`); else resume, increment `resume_count`, clear only `shutdown_at`,
+inject the prompt, and leave `resume_count` set for the next restart. `resume_count` is never
+cleared. Add a Tier 1 case. As a known limit: continuous-run state lives in memory (the `runs`
+Map in `src/continuous-runner.ts:97`), so after a restart the resumed session's end has no run
+to continue — the chain resumes only at the next cron fire.
+
+- Spec: `BACKLOG.md § P2.64`
+- [ ] Complete · PR: —
+
+---
+
+### 151. Cron and continuous runs re-arm after a timed-out session
+
+`canCronRefire` (`src/cron-guard.ts:8-11`) blocks every later cron fire once the repo's last
+terminal session is `failed`, and `notifySessionEnded` (`src/continuous-runner.ts:386`) stops the
+chain with `item_failed` on any non-merged end. On 2026-12-11 this skipped 60 consecutive
+`edit-director-scheduled` fires (~30 h) after one `timeout_inactivity`. Let the guard allow
+re-fire after a `failed` session ended by `timeout_inactivity` or `timeout_max_lifetime`, unless
+the last 3 terminal sessions for the repo all failed. Make the runner retry a timeout end on
+the same item after a backoff (5, 15, 45 min) and stop with a new `repeated_failure` reason (with
+a session-end notification) after 3 consecutive non-merged ends. Pass the runner
+`getConfig: () => configHolder.current` instead of the startup `config` (`src/index.ts:865`) so
+hot-reloaded repo config applies. Add `trigger: 'cron' | 'cli' | 'retry'` to `startRun`, to the
+`Continuous run started` and `next session started` log lines and to the run DTO, plus an
+`agent-router start-continuous --repo <owner/repo>` subcommand (mirror of `stop-continuous`)
+that starts a stopped run with `trigger: 'cli'`. The backoff retry calls `_continueRun` with
+a `retry: true` flag that skips the `no_progress` check (the timed-out session did not tick its
+item, so every retry would stop otherwise). Define the injected `notify: (repo, stopReason,
+lastSessionId) => void` dependency: it is called whenever `notifyOnSessionEnd` is configured in
+the repo config, NOT filtered by `shouldNotify`; 155 and 160 reuse it. `items_completed`
+increments only on `merged` (and `blocked`, from 152). Tier 1: guard cases; backoff schedule;
+`repeated_failure` after 3; trigger recorded; retry path: timeout then retry spawns, no
+`no_progress` stop; `notify` def. Tier 2: a fake agent that idles past a 1-minute inactivity
+timeout is retried without CLI input.
+
+- Spec: `BACKLOG.md § P2.67`
+- Held: spec review round 3 pending (not queued)
+
+---
+
+### 152. Structured `blocked` session outcome (wire `report_outcome` for sessions)
+
+`report_outcome` is advertised by `src/mcp-server.ts:164`, but `src/agent-server.ts:781` answers
+"not available" because `src/index.ts` never passes `reportOutcomeSink` to `createAgentServer`.
+Sessions fall back to `complete_session` with free text, which `src/session-mgr.ts:1366-1373`
+stores as `status: completed` (20 "blocked: …" sessions in one week looked like successes). Wire
+a session-mode sink: `outcome: "blocked"` ends the session with a new `status: 'blocked'`, a
+`blocked` object (`item` required, `reason_code`, `question`, optional `options[]`,
+`released_at?: string`) in `meta.json`, and the session-end notification. The cron guard treats `blocked` as clean except a blocked session with no `item` that has not
+been released.
+Items whose latest session ended `blocked` (derived from meta on disk) are "held": the runner
+and the cron prompt pass them to the agent as a skip list, a blocked end neither stops the run
+nor counts toward `no_progress`, and the run stops with new reason `all_held` when every open
+item is held. The `report_outcome` schema marks `blocked.item` required; if a blocked report
+still arrives without `item`, record the session `blocked` and hold the whole run (stop it; the
+cron guard does not re-fire) instead of rejecting the call. When a session starts (both the
+continuous runner and the one-shot cron path, which must now fetch ROADMAP too), the daemon picks
+the first open non-held item, writes its number to `meta.item` (a new `RoadmapTask.item?: string`
+field added to `src/roadmap.ts`, reusing the number from the nearest `### N.` heading), and
+`composeCronPrompt` says "Work on ROADMAP item N." plus the held list. Add `agent-router unhold
+--repo R --item N` to release a hold (without `--item` it releases a whole-run hold): `unhold`
+records `blocked.released_at` on that session's meta; `heldItems` ignores released ones. Stop
+the run if the same item blocks twice in a row; blocked ends count toward 151's 3-strike
+`repeated_failure` cap. `agent-router ls` gains a `Reason` column. Builds on 151's runner
+changes. Tier 1: sink writes blocked meta; `blocked.item` required in schema; `heldItems`
+derivation including `released_at` and unhold logic; `ls` reason column; guard allows re-fire
+after `blocked`; missing item = whole-run hold; same item blocked twice in a row = stop;
+consecutive blocked toward 151 cap. Tier 2: an agent calling `report_outcome {outcome:"blocked"}`
+ends its session and the next continuous session receives the held item in its skip list; meta
+`item` is written at session start.
+
+- Spec: `BACKLOG.md § P2.68`
+- Held: spec review round 3 pending (not queued)
+
+---
+
+### 153. Early-stall re-prompt and short ids for `prompt --session-id`
+
+A session whose agent turn ends with no registered PR and no `complete_session` or
+`report_outcome` sits silent until the 60-minute inactivity timer (`src/session-mgr.ts:734`);
+session `cd8d7297` sent one message and then nothing for an hour. Add
+`sessionTimeout.stallRepromptMinutes` (default 10, `0` disables) to `src/config.ts`: when a turn
+ends, the session has no registered PR, and no stream event follows for that long, inject one
+router prompt ("You stopped without finishing. Continue the item, or call report_outcome with
+outcome blocked if you cannot.") and append a `stall_reprompt` stream event; a second stall
+falls through to the normal inactivity path. Sessions with a registered PR are not re-prompted
+(they wait on CI; item 154 covers that). Also make `agent-router prompt --session-id`
+(`bin/agent-router.ts:235-236`) resolve prefixes through `resolveSessionPrefix` (line 56) like
+`tail`/`kill`. Uses 152's `report_outcome`. Tier 1: timer fires once, never with a registered
+PR, `0` disables; prefix resolution. Tier 2: a fake agent that ends its first turn silently
+receives the re-prompt.
+
+- Spec: `BACKLOG.md § P2.69`
+- Held: spec review round 3 pending (not queued)
+
+---
+
+### 154. Check watchdog falls back when check-runs is forbidden, and flags missing CI
+
+`src/check-watchdog.ts:75` polls `GET /commits/{sha}/check-runs` every 30 s
+(`src/index.ts:935`). For gspivey/edit-director it has returned 403 on every poll since
+2026-12-09 (~877 warnings, zero nudges), so a lost CI webhook leaves the session waiting for a
+human. On a 403 or 404 from check-runs, fall back to `GET /repos/{o}/{r}/actions/runs?head_sha=`
+and then the combined commit status, mapping completed results into the existing
+`summarizeConclusion` path. Log `ci_signal_degraded` at most once per repo per hour. Operators
+must verify their token has `Checks:read`, `Actions:read`, and `Commit status:read` scopes
+before enabling this feature (run one `gh api /repos/{o}/{r}/commits/{sha}/check-runs`,
+`gh api /repos/{o}/{r}/actions/runs?head_sha=`, and
+`gh api /repos/{o}/{r}/commits/{sha}/status` with the daemon token to confirm none 403);
+if the token lacks scope the operator adds it — the daemon never retries with alternate scopes.
+Treat a non-200 from any of the three endpoints as a signal failure (unknown), **not** as "CI
+did not start": errors never trigger the no-CI nudge. The fallback endpoints (actions/runs and
+commit status) exist solely to deliver completed results when check-runs fails — they never
+drive the nudge. When check-runs succeeded (200) and returned zero runs for that SHA for 15 minutes,
+fire the no-CI nudge **once per head SHA** (a new SHA gets its own nudge): exactly
+"CI did not start on <sha>. Call report_outcome with outcome blocked." (no workflow-run advice);
+any check-runs error means no nudge. `/health` lists `degraded_repos`
+(check-runs failed but a fallback answered) and `blind_repos` (all three endpoints failed).
+Tier 1: once per SHA, a new SHA gets its own nudge; degraded-flag de-duplication. Tier 2: a
+fake GitHub that returns 403 for all three endpoints sends no nudge; a 200 check-runs with no
+results on a fresh SHA fires one nudge.
+
+- Spec: `BACKLOG.md § P2.70`
+- Held: spec review round 3 pending (not queued)
+
+---
+
+### 155. Daemon-side disk preflight and build-output cleanup on merge
+
+The session prompts end a session when less than 20 GB is free, the continuous run then stops,
+and nothing re-checks (36 h stall 2026-12-11/12). Nothing removes Rust `target/` or
+`node_modules/` from a merged session's worktree before the reaper's delayed sweep. Add
+`minFreeDiskGb` (default 20, `0` disables), checked with `fs.statfsSync` on `agentRunsDir` by the
+continuous runner and the one-shot cron path before spawning. Below it, the run enters a held
+`disk_low` phase, sends one notification, re-checks every 10 minutes and resumes on its own;
+the one-shot cron path skips and logs. When a session ends `merged` with a registered
+`worktree_path`, delete `target/` and `node_modules/` directly under it, guarded by
+`isStrictChild` (`src/reaper.ts:48`). The guard resolves the agent-runs directory once at init
+(realpath) and is called as `isStrictChild(path.join(wt, d), realpath(agentRunsDir))` for each
+`d` in `{target, node_modules}`, so that a symlink escape is refused. Build the cleanup into the
+grace window: run it **at grace expiry, next to `removeSessionWorktree`, after the agent process
+is killed**. Runs
+on at least three paths — `completeSession`, the inactivity-verify path, and 148's
+`onVerifiedMerged` callback. Tier 1: preflight holds and resumes with an injected free-space
+function; cleanup touches only those two directories under a registered path, refuses a symlink
+pointing outside the runs dir (Tier 1: a `node_modules` symlink escaping is refused). Tier 2: a continuous run held on low disk resumes when the fake
+free-space value rises.
+
+- Spec: `BACKLOG.md § P2.71`
+- Held: spec review round 3 pending (not queued)
+
+---
+
+### 156. One ROADMAP item grammar, no spawn on an empty queue, cron pause gates continuous runs
+
+`parseRoadmap` (`src/roadmap.ts:7-35`) counts any `- [ ]` line as an item, while session prompts
+pick only `- [ ] Complete` lines, so old-format lines are orphaned silently and the runner's
+empty and no-progress checks (`src/continuous-runner.ts:188-210`) disagree with the agent.
+`startRun` spawns even when no item is open (`src/continuous-runner.ts:306-330`; 32
+`queue_drained` sessions in one week). `cron pause` (`src/cli-server.ts:281`) does not stop the
+repo's continuous run. Make `parseRoadmap` recognise only `- [ ] Complete` / `- [x] Complete` / `- [X] Complete`
+lines (with any ` · PR: …` suffix) — regex `^- \[( |x|X)\] Complete( · PR: .*)?$` —
+and log one warning listing other unchecked checkbox lines. `startRun` stops with
+`queue_empty` without spawning when no item is open. Reuses 152's item-number parsing
+(instead of doing it here). Pausing a cron calls `requestStop` on that repo's continuous run
+(if any), then stops after the current session; if no run or the run is already stopped,
+`requestStop` throws and `cron_pause` treats that as a no-op. `cron list` shows the run
+state. Uses 152's held set for "open". Tier 1 for each rule. Tier 2: a paused cron with a
+running continuous run does not spawn the next item.
+
+- Spec: `BACKLOG.md § P2.72`
+- Held: spec review round 3 pending (not queued)
+
+---
+
+### 157. Opencode ACP client
+
+New file `src/adapters/opencode.ts` implementing all `ACPClient` members from `src/acp.ts` over one `opencode run --format json` per prompt. The adapter factory takes `model` and `gateCommand` as dependencies. On the first prompt per logical session, spawns a new process gated through `gateCommand` (e.g. `qwen_gate.sh`); on subsequent prompts, resumes with `--session <id>`. Every JSON event line from stdout has a top-level `sessionID` for continuation. While no JSON event has arrived (the gate lock is held), emit a heartbeat notification every N seconds so the inactivity timer resets. Provide a **fake opencode binary** for Tier 1/Tier 2 testing. Routing is per-repo only (the agent picks the item). Tier 1: adapter factory, fake binary. Tier 2: spawn with correct args, fake binary parses JSON events.
+
+- Spec: `BACKLOG.md § P2.73`
+- Held: spec review round 3 pending (not queued)
+
+---
+
+### 158. Opencode repo config + MCP config + permissions
+
+Depends on 157. The opencode adapter needs explicit repo-level config (`type: 'opencode'`, `model` reused from existing `RepoAdapterConfig`, new required field `gateCommand: string`). `src/config.ts` extends `RepoAdapterConfig.type` to include `'opencode'` and adds `gateCommand`; validation rejects opencode without `model` or `gateCommand`. `src/index.ts` `buildAdapterMap` gets an opencode branch (mirrors the claude-code branch, including refusal under `useWorkerUid` since opencode has no sudo uid-drop path). `src/adapters/opencode.ts` translates each `McpServerEntry` (with `command`, `args`, `env: Array<{name,value}>`) into `OPENCODE_CONFIG_CONTENT` as a JSON string with the top-level `mcp` key: `{"mcp":{"<name>":{"type":"local","command":[executable,...args],"environment":{…},"enabled":true}},"permission":{...}}` — the `env` array becomes the `environment` object; `command`+`args` combine into the `command` array. Permission design: the adapter sets `permission` in `OPENCODE_CONFIG_CONTENT` with allow for read, edit, glob, grep, list, bash, todowrite, external_directory and deny for question, task, webfetch, websearch, doom_loop; nothing is left as `ask`; never pass `--auto`. Tier 1: config validation and a snapshot of `OPENCODE_CONFIG_CONTENT` including `permission`. Tier 2: a repo configured for opencode spawns the fake binary with model, gate and config env. The model has a 65K-token context, so this adapter is for small items only.
+
+- Spec: `BACKLOG.md § P2.74`
+- Held: spec review round 3 pending (not queued)
+
+---
+
+### 159. Opencode adapter in session metadata + restart resume
+
+Depends on 150 and 158. `src/session-mgr.ts` `acpSpawner(sessionId, repo, isolation, adapterName?)` — a new optional `adapterName` parameter. `meta.adapter` written at session creation. On daemon restart, resume reads `meta.adapter` from session metadata and passes it to `acpSpawner` so a config change does not switch a session's adapter. Tier 1 and Tier 2 to match.
+
+- Spec: `BACKLOG.md § P2.75`
+- Held: spec review round 3 pending (not queued)
+
+---
+
+### 160. Pacing-aware spawning gate
+
+Depends on 151, 155, 157, 158, 159. Pure helpers `loadPacingState(filePath)` and `isPacingBlocked(pacing, thresholds)` in `src/pacing-gate.ts`. `pacing` config block in `src/config.ts` (optional: `pacingFilePath: string; pauseAt5h?: number; pauseAt7d?: number` — no default path, no block = gate off, thresholds default to 0.90). `src/continuous-runner.ts` in `startRun` and `_continueRun`: before `sessionMgr.createSession()`, read the pacing file and apply the gate for every spawn path (continuous start, continue, retry, and one-shot cron). The file contains `t` (Unix seconds, float); `Date.now()/1000 - t > 1800` (30 min) = stale, emit WARN and return null (does NOT block). Missing, invalid, or stale file: log WARN, proceed unblocked. Blocked: `state.phase = 'held_pacing'`, log the blocking metric(s), schedule a `setTimeout(10 * 60 * 1000)` that re-reads the pace file and either resumes (`phase → fetching`) or stays held. `held_pacing` treated like `held_disk_low` by the phase loop (no spawn, no `items_completed`). `requestStop` stops a held run at once. `agent-router ls` shows `held_pacing`. Opencode sessions are exempt. Tier 1: pure helpers, fake file fixture. Tier 2: `TestDaemonImpl` with pacing fixture (no `FakeSessionManager`).
+
+- Spec: `BACKLOG.md § P2.76`
+- Held: spec review round 3 pending (not queued)
+
 ---
 
 ## Completed

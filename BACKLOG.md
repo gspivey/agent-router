@@ -3040,3 +3040,584 @@ comment cannot tell whether the client checks failed — it must look at the raw
 - `npm run typecheck` passes (no daemon code changes).
 - `npm test` passes with the new Tier 1 test cases.
 - The `ci-report.sh` script exits 0 in all cases (report generation never fails the workflow).
+
+---
+
+### P2.64 — Resume sessions after a daemon stop; document `OOMPolicy=continue`
+
+**Why this exists.** An OOM kill of any process inside the daemon's cgroup (e.g. a Vitest
+worker during a test run inside a session) makes systemd stop `agent-router.service` with
+`result=oom-kill` (default `OOMPolicy=stop`). The shutdown path then marks every live session
+`status: abandoned`, `termination_reason: shutdown` (`src/session-mgr.ts` `shutdown()`), and
+the startup scan `resumeSessions()` reloads only sessions still `active`, so none resume even
+though `kiro_session_id` persistence (operator-controls task 3.1) exists for exactly this.
+Observed: session 16a413f6 (item 128) lost ~1000 committed lines when the service was reaped
+mid-push (`AR-CONTINUOUS-BUGS.md § 5`).
+
+**What changes.**
+
+- `src/session-files.ts`: add optional `shutdown_at?: number` and `resume_count?: number` to
+  `SessionMeta`.
+- `src/session-mgr.ts` `shutdown()`: for both the idle and the drained/force-killed busy
+  branches, a session whose meta has a non-empty `kiro_session_id` gets
+  `updateMeta({ shutdown_at })` and keeps `status: 'active'`; `fireOnSessionEnded` is **not**
+  called for it. Sessions without a `kiro_session_id` keep today's `abandoned/shutdown`
+  handling. Worktree removal is skipped for sessions left resumable.
+- `resumeSessions()`: after a successful resume of a session that has `shutdown_at`, inject
+   one `router` prompt ("The daemon restarted while you were working. Check `git status` in
+   your worktree and continue the current item."). If `resume_count` is already >= 2, abandon
+   the session without resuming (write `status: abandoned`, `termination_reason:
+   terminated_by_restart`); else resume, increment `resume_count`, clear only `shutdown_at`,
+   inject the prompt, and leave `resume_count` set for the next restart. `resume_count` is
+   never cleared.
+  Use `acp.sendPrompt` or the equivalent injection path that `session/load` establishes.
+- `README.md`: an "OOM resilience" note under the daemon setup: `sudo systemctl edit
+  agent-router`, add `[Service]` / `OOMPolicy=continue`, then `sudo systemctl daemon-reload &&
+  sudo systemctl restart agent-router`. The unit file lives outside the repo, so this step is
+  the operator's.
+
+**Known limit.** Continuous-run state lives in memory (the `runs` Map in
+`src/continuous-runner.ts:97`), so after a restart the resumed session's end has no run to
+continue — the chain resumes only at the next cron fire. This is acceptable but should be
+documented.
+
+**Mini spec.**
+
+- Tier 1: `shutdown()` with one resumable and one non-resumable session leaves the first
+   `active` with `shutdown_at` set and no `onSessionEnded` call, and the second `abandoned` with
+   `termination_reason: shutdown`. A resumable session with `resume_count >= 2` is abandoned
+   without resuming with `terminated_by_restart`.
+- Tier 2: start a daemon with a fake adapter session that has a `kiro_session_id`, send
+   SIGTERM, restart; the session is reloaded via `session/load`, receives the router prompt
+   automatically (assert with no test-side prompt), and after 2 prior resumes a further restart
+   abandons it without resuming with `terminated_by_restart`.
+
+**Acceptance.** ROADMAP item 150 is ticked. `npm run typecheck` and `npm test` pass. README
+documents the `OOMPolicy=continue` drop-in and reload step.
+
+---
+
+### P2.65 — Reaper uses only registered worktree paths (no name-guessing)
+
+**Why this exists.** `discoverWorktree` in `src/reaper.ts` parses run-directory names (e.g.
+`20261105-022033-edit-director`) as UTC via `Date.UTC(...)` (line 81). When a prompt uses
+`$(date +%Y%m%d-%H%M%S)` (local time, EST = UTC-5), the parsed time is 5 hours off, creating a
+window 5 hours after each session ends in which a live session's directory can be matched to a
+finished session and deleted. `resolveWorktreePath` (lines 283-287) falls back to
+`discoverWorktree`, and `backfill()` (lines 406-445) persists the guessed path into
+`meta.worktree_path`, after which the reap path treats it as registered. Prompts were switched
+to `date -u` on 2026-11-05 as a mitigation; the code hazard remains
+(`AR-CONTINUOUS-BUGS.md § 4`).
+
+**What changes.**
+
+- `resolveWorktreePath`: return `null` when `meta.worktree_path` is absent or empty; no
+  `discoverWorktree` fallback. Sessions that never called `register_worktree` are not reaped.
+- `backfill()`: log each discovered candidate (`Reaper backfill candidate`, with session id and
+  path) and do **not** write it to meta.
+- `discoverWorktree` stays exported with its existing tests, used only by the backfill log.
+
+Sessions that never call `register_worktree` are now never reaped; that is accepted because 155's
+disk-hold and preflight act as the backstop (disk below threshold stops the continuous run). Paths
+that past `backfill()` runs already guessed and wrote into `meta.worktree_path` stay trusted
+after this fix — those are terminal sessions matched long ago, so the risk is small.
+
+**Mini spec.**
+
+- Tier 1: a terminal session with no `worktree_path` is skipped by the reap sweep;
+  `backfill()` leaves `meta.json` byte-identical; existing `discoverWorktree` tests pass.
+- Tier 2: with a finished session lacking `worktree_path` and a live session whose run-dir
+  name equals the finished session's UTC-shifted time, a sweep deletes nothing.
+
+**Acceptance.** ROADMAP item 149 is ticked. `npm run typecheck` and `npm test` pass.
+
+---
+
+### P2.66 — Verifier calls `completeSession` on verified-merged open sessions
+
+**Why this exists.** When `verifySession` (`src/verify-session.ts`) confirms every PR of a
+session merged, it writes `status: completed` and `termination_reason: merged` and returns. The
+continuous runner's hand-off fires only from `sessionMgr.completeSession` (via
+`fireOnSessionEnded`). If the agent's turn ends before it calls the `complete_session` MCP tool
+(it got a nudge at merge time, printed a stopping message and went idle), the session stays
+registered. The cron skips ("Active session already exists for repo"), so nothing recovers it
+until the 60-minute inactivity timeout or a manual `agent-router complete-session`. Observed:
+item 112 merged at 03:40:26Z, next item started 03:59:41Z (`AR-CONTINUOUS-BUGS.md § 1`).
+
+**What changes.**
+
+- `createVerifier` deps gain an optional `onVerifiedMerged?: (sessionId: string) => void`.
+  After writing `termination_reason: 'merged'`, the verifier calls it, but only when no
+  `completing` flag is set.
+- `src/index.ts`: the verifier is built (line 699) before the session manager (at
+  `createSessionManager`, line 776), so pass a late-bound callback that calls
+  `sessionMgr.completeSession(sessionId, 'merged')` when `sessionMgr` has the session
+  registered. `completeSession` already skips its own meta write when the verifier wrote
+  terminal meta (`verifierWroteTerminal`).
+- `completeSession` sets a `completing` flag **before** `await verify()`, and the inactivity
+  watchdog path does the same. `onVerifiedMerged` is a no-op when the flag is set.
+- Write-idempotence holds: a second verify of the same session does not call the callback
+  (the existing early return on a set `termination_reason`).
+
+**Mini spec.**
+
+- Tier 1: (a) verifier calls `onVerifiedMerged` exactly once on an all-merged verify, not
+  on `closed_without_merge`, not on the idempotent second call. (b) agent `complete_session`
+  on a merged PR leads to exactly one `completeSession` call and one `onSessionEnd`; an
+  inactivity-path verify leads to no extra `completeSession` call.
+- Tier 2: a fake agent whose PR merges and which then goes idle without calling
+  `complete_session` reaches `Continuous runner: next session started` within the grace
+  period, with no CLI call.
+
+**Acceptance.** ROADMAP item 148 is ticked. `npm run typecheck` and `npm test` pass.
+
+---
+
+### P2.67 — Cron and continuous runs re-arm after a timed-out session
+
+**Why this exists.** Two guards turn one timed-out session into an indefinite stall:
+
+- `canCronRefire` (`src/cron-guard.ts:8-11`) allows re-fire only after `completed` or
+  `abandoned`. After session `f3d24af3` ended `failed/timeout_inactivity` on 2026-12-11 ~10:45Z,
+  every `edit-director-scheduled` fire until 2026-12-12 17:42Z logged `Last session did not end
+  cleanly, skipping cron trigger — manual re-trigger required` (60 skips, `src/index.ts:276-288`).
+- `notifySessionEnded` (`src/continuous-runner.ts:359-388`) stops the chain with `item_failed`
+  on any non-merged end; `_continueRun` and `startRun` also stop with `item_failed` at lines 154,
+  220, 237, 261 and 354. Nothing retries.
+
+Across ten items this cost ~87 h of idle queue. Two smaller gaps ride along: the runner keeps
+the `config` it was created with (`src/index.ts:865`), so hot-reloaded repo config
+(`configHolder`, line 511) never reaches it; and `Continuous run started` does not say whether a
+cron fire or a human started the run, so manual kicks cannot be counted.
+
+**What changes.**
+
+- `src/cron-guard.ts`: `canCronRefire(recentTerminal: SessionMeta[])` takes the repo's terminal
+  sessions newest-first. Allow when the newest is `completed`/`abandoned`, or `failed` with
+  `termination_reason` `timeout_inactivity` or `timeout_max_lifetime`, unless the newest three
+  are all `failed` (then block and log `repeated_failure`). `handleCronFire` passes the list.
+- `src/continuous-runner.ts`:
+  - New stop reason `repeated_failure` in `ContinuousRunStopReason`; new state fields
+    `consecutive_failures` (reset on `merged`) and `trigger`.
+  - On a `timeout_inactivity`/`timeout_max_lifetime` end with fewer than 3 consecutive
+    failures: set phase `pending`, schedule `_continueRun` after 5, 15 or 45 minutes (index =
+    failures − 1) via the existing `pendingTimers`, and log `Continuous runner: retry scheduled`
+    with `delay_minutes`. `requestStop` during that wait stops with `operator_request`
+    (existing pending-phase branch).
+  - On the third consecutive non-merged end: `_stopRun(repo, 'repeated_failure')` and call the
+    injected `notify` dep (the session-end notifier used in `src/index.ts:836-840`).
+  - Other non-merged ends keep today's `item_failed` stop.
+  - Deps: replace `config` with `getConfig: () => AgentRouterConfig`; `src/index.ts` passes
+    `() => configHolder.current`.
+  - `startRun(cronEntry, repoConfig, trigger: 'cron' | 'cli' | 'retry')`; the `Continuous run
+    started` and `Continuous runner: next session started` log lines and `ContinuousRunDTO`
+    carry `trigger` (`retry` for backoff spawns).
+- `src/cli-server.ts` + `bin/agent-router.ts`: `start_continuous` op and
+  `agent-router start-continuous --repo <owner/repo>`, mirroring `stop_continuous` (line 98).
+  It finds the repo's cron entry, refuses when the repo is not `continuous: true` or a run is
+  already running, and calls `startRun(..., 'cli')`.
+
+**Mini spec.**
+
+- Tier 1 (`test/tier1/cron-guard.test.ts`): allow after `completed`, `abandoned`,
+  `failed/timeout_inactivity`, `failed/timeout_max_lifetime`; block after `failed/failed`,
+  after three newest `failed` (do not test `while active`; `handleCronFire` filters out `active`
+  before it calls the guard).
+- Tier 1 (runner): backoff delays 5/15/45 min with fake timers; `consecutive_failures` resets on
+  `merged`; third failure stops with `repeated_failure` and calls `notify` once; `trigger` is
+  `cron` from `handleCronFire`, `cli` from the IPC op, `retry` for backoff spawns; a repo
+  config change through `getConfig` is visible to the next `_continueRun`; retry path: calling
+  `_continueRun(repo, { retry: true })` skips the `no_progress` check so the timed-out retry
+  spawns instead of stopping; `notify` dep: `notify: (repo, stopReason, lastSessionId) => void`,
+  sent whenever `notifyOnSessionEnd` is configured (NOT filtered by `shouldNotify`);
+  `items_completed` increments only on `merged` (and `blocked`, from 152).
+- Tier 2: a continuous run whose fake agent idles past a 1-minute inactivity timeout spawns a
+  second session after the (test-shortened) backoff with no CLI input.
+
+**Acceptance.** ROADMAP item 151 is ticked. `npm run typecheck` and `npm test` pass. `journalctl`
+lines for `Continuous run started` include `trigger`.
+
+---
+
+### P2.68 — Structured `blocked` session outcome (wire `report_outcome` for sessions)
+
+**Why this exists.** `report_outcome` is advertised to every agent (`src/mcp-server.ts:164`),
+but in session mode `src/agent-server.ts:781` returns "not available in this daemon" because
+`src/index.ts` never passes `reportOutcomeSink` to `createAgentServer`; only the task-attempt
+path (`src/attempt-runner.ts`) uses it. Agents that need a human decision fall back to
+`complete_session` with free text, and `completeSession` writes `status: 'completed'` with that
+text as `termination_reason` (`src/session-mgr.ts:1366-1373`). In one week 20 "blocked: …"
+sessions were stored as completed, `ls` showed nothing, and a spec-gate stop stayed `active`
+until a timeout (AR-5, AR-6, AR-15, AR-18).
+
+**What changes.**
+
+- `src/session-files.ts`: add `'blocked'` to `VALID_STATUSES`, `TERMINAL_STATUSES`, and
+  `SessionMeta.status`; add `blocked?: { item: string; reason_code?: string; question: string;
+  options?: string[] }` (item is required, not optional). Update every switch the compiler flags;
+  naming `isValidStatus` and `TERMINAL_STATUSES` ensures the compiler catches these set updates.
+- `src/index.ts`: pass a session-mode `reportOutcomeSink` to `createAgentServer`. For
+  `outcome: "blocked"` it calls a new `sessionMgr.blockSession(sessionId, blocked)`, which runs
+  the same teardown as `completeSession` (grace period, `onSessionEnd` notification,
+  `onSessionEnded` with reason `blocked`) and writes `status: 'blocked'`. `succeeded` maps to
+  `completeSession(id, 'completed')`; `failed` to `failed/failed`. Extend the tool's `blocked`
+  schema with `item` (required), `question`, `options`. If a blocked report still arrives
+  without `item`, record the session blocked and hold the whole run (stop it; the cron guard
+  does not re-fire) instead of rejecting the call.
+- `src/roadmap.ts`: add `RoadmapTask.item?: string`, the number from the nearest preceding
+  `### N.` heading (156 reuses it). When a session starts (continuous runner AND one-shot cron
+  path, which must now fetch ROADMAP too), the daemon picks the first open non-held item, writes
+  `item` to `SessionMeta`, and `composeCronPrompt` says "Work on ROADMAP item N." plus the held
+  list.
+- `src/session-files.ts`: add `'blocked'` to `VALID_STATUSES`, `TERMINAL_STATUSES`, and
+  `SessionMeta.status`; add `blocked?: { item: string; reason_code?: string; question: string;
+  options?: string[]; released_at?: string }` (item is required, not optional). Update every
+  switch the compiler flags; naming `isValidStatus` and `TERMINAL_STATUSES` ensures the compiler
+  catches these set updates.
+- Held items: a pure `heldItems(metas, repo)` returns item ids whose newest session for the repo
+  ended `blocked` with no later `merged` session for that item and no `blocked.released_at`.
+  `composeCronPrompt` appends "Held ROADMAP items (skip these; they await a human decision): …"
+  when non-empty, and `prompts/agent-router.md` §2 says to skip held items. Add explicit release:
+  an `agent-router unhold --repo R --item N` op; without `--item`, releases a whole-run hold:
+  `unhold` records `blocked.released_at` on that session's meta; `heldItems` ignores released
+  ones. If the same item blocks twice in a row, stop the run. Count blocked ends toward 151's
+  3-strike `repeated_failure` cap.
+- `src/cron-guard.ts`: `blocked` is clean EXCEPT a blocked session with no `item` that has not
+  been released.
+- `src/continuous-runner.ts`: reason `blocked` continues the chain like `merged` but skips the
+  `no_progress` check; when the open-item count minus held count is 0, stop with new reason
+  `all_held`.
+- `bin/agent-router.ts` `ls`: a `Reason` column (blocked `reason_code` or truncated
+  `termination_reason`, 24 chars).
+
+**Mini spec.**
+
+- Tier 1: sink → `blockSession` writes `status: blocked` + `blocked` object atomically;
+  `blocked.item` required in schema; `heldItems` cases (blocked then merged → not held;
+  two blocked → held once); prompt suffix; guard allows re-fire after `blocked`; runner continues
+  on `blocked` and stops `all_held`; `ls` row rendering; `unhold` logic including
+  `released_at`; missing `item` = whole-run hold; same item blocked twice in a row = stop run;
+  blocked ends toward 151 cap.
+- Tier 2: a fake agent calls `report_outcome {outcome:"blocked", blocked:{item:"151",
+  question:"…"}}`; its session ends `blocked`, the notification fires, and the next
+  continuous session's prompt lists item 151 as held; meta `item` is written at session start.
+
+**Acceptance.** ROADMAP item 152 is ticked. `npm run typecheck` and `npm test` pass.
+
+---
+
+### P2.69 — Early-stall re-prompt and short ids for `prompt --session-id`
+
+**Why this exists.** The only stall detector is the inactivity timer (`src/session-mgr.ts:734`,
+60 min in the operator config). In session `cd8d7297` the agent's first turn ended after one
+message (`usage_update` 08:19:22Z) and nothing happened for an hour; an overnight run lost 8 h
+this way (AR-12, AR-4). Separately, `agent-router prompt --session-id` takes the raw id
+(`bin/agent-router.ts:235-236`) while `tail`, `terminate`, `kill` and `complete-session`
+resolve prefixes, so operators paste full UUIDs to nudge (AR-5).
+
+**What changes.**
+
+- `src/config.ts`: `sessionTimeout.stallRepromptMinutes` (number, default 10, `0` disables).
+- `src/session-mgr.ts`: when a prompt turn returns, if the session has no registered PR and has
+  not called `complete_session`/`report_outcome`, arm a stall timer. **Agent-originated**
+  notifications or prompts cancel it; router-sent watchdog nudges and verify events do **not**.
+  On fire: inject one `router`-source prompt ("You stopped without finishing.
+  Continue the current ROADMAP item, or call report_outcome with outcome blocked if you
+  cannot."), append a `stall_reprompt` stream event, and set a per-session `stallReprompted`
+  flag so it never fires twice. The inactivity timer is unchanged.
+- `bin/agent-router.ts` `prompt`: pass `--session-id` through `resolveSessionPrefix` (line 56).
+
+**Mini spec.**
+
+- Tier 1: timer fires once after the configured minutes with fake timers; never arms with a
+  registered PR; **agent-originated** stream events and prompts cancel it; `0` disables;
+  `prompt --session-id <prefix>` resolves, and errors on an ambiguous prefix like `tail`.
+- Tier 2: a fake agent ends its first turn with no further events; within the (test-shortened)
+  window it receives the re-prompt and `stream.log` has one `stall_reprompt`.
+
+**Acceptance.** ROADMAP item 153 is ticked. `npm run typecheck` and `npm test` pass.
+
+---
+
+### P2.70 — Check watchdog falls back when check-runs is forbidden, and flags missing CI
+
+**Why this exists.** The check watchdog (`src/check-watchdog.ts`, started every 30 s at
+`src/index.ts:935`) is the fallback when a CI webhook is lost. It reads only
+`GET /repos/{o}/{r}/commits/{sha}/check-runs` (`src/github.ts:295`). Since the 2026-12-09
+restart that call returned `403 Forbidden` ~877 times for gspivey/edit-director and the watchdog
+delivered zero nudges, while ~45% of webhook deliveries were rejected upstream. Every lost CI
+event then waited for a human (AR-10, AR-14, AR-16, AR-2). The watchdog also acts only on
+completed runs, so a push whose CI never starts is never noticed (AR-3). This item makes the
+daemon degrade instead of going silent, and requires the operator to verify token scopes before
+enabling the feature.
+
+**What changes.**
+
+- `src/github.ts`: `listWorkflowRunsForSha(owner, repo, sha)` (`GET /actions/runs?head_sha=`)
+  and `getCombinedStatus(owner, repo, sha)` (`GET /commits/{sha}/status`), both returning
+  `CheckRunSummary[]`-compatible entries.
+- `src/check-watchdog.ts`: on a 403/404 from check-runs, try workflow runs, then combined status;
+  feed whichever answers into `summarizeConclusion`. Keep a per-repo `degradedSince`; log
+  `ci_signal_degraded` at most once per repo per hour.
+- No-CI detection: the fallback endpoints exist solely to deliver completed results when
+  check-runs fails; they never drive the nudge. Track per head SHA whether a nudge was sent.
+  When the check-runs call itself succeeded (200) and returned zero runs for that SHA for
+  15 minutes, inject exactly one nudge ("CI did not start on `<sha>`. Call report_outcome with
+  outcome blocked.") — no workflow-run advice. If any endpoint returned a non-200, treat it as
+  a signal failure (unknown) and do **not** send a nudge.
+
+- `src/health.ts`: `ci_signal: { degraded_repos: string[], blind_repos: string[] }` in the
+  `/health` body, where `blind_repos` lists repos where all three CI signal endpoints failed
+  (403/404/5xx) — separate from `degraded_repos` which lists repos where check-runs returned 403
+  but a fallback endpoint answered.
+- Test harness: `FakeGitHubBackend` serves the two new endpoints and can return 403 for
+  any combination of endpoints.
+- Operator pre-check (documented in README / deployment docs): before enabling the watchdog,
+  verify the daemon token has `Checks:read`, `Actions:read`, and `Commit status:read` by
+  running one manual `gh api` call per endpoint with that token.
+
+**Mini spec.**
+
+- Tier 1: fallback order (check-runs 403 → runs → status); degraded log de-duplicated within an
+   hour; no-CI nudge once per head SHA (a new SHA gets its own nudge); `/health` field
+   includes `blind_repos` (all signals failing) and `degraded_repos`; nudge fires only when
+   check-runs returns 200 with zero runs for that SHA.
+- Tier 2: when all three endpoints return 403, no nudge is sent; when check-runs returns 200
+   with zero runs for a fresh SHA, one nudge is sent.
+
+**Acceptance.** ROADMAP item 154 is ticked. `npm run typecheck` and `npm test` pass.
+
+---
+
+### P2.71 — Daemon-side disk preflight and build-output cleanup on merge
+
+**Why this exists.** The disk check lives only in the operator's session prompts (20 GB). A
+session started below it ends `blocked: disk low`, the continuous run stops, and nothing
+re-checks: 36 h of the 87 h AR-17 stall was this. On 2026-12-12 `/` had 18 GB free, under the
+threshold again. Build output (`target/`, `node_modules/`) in a merged session's worktree stays
+until the reaper's delayed sweep (AR-7).
+
+**What changes.**
+
+- `src/config.ts`: `minFreeDiskGb` (default 20, `0` disables).
+- A pure `checkDiskFree(path, minGb, statfs)` helper using `fs.statfsSync` (injectable for tests),
+  measured on the agent runs directory.
+- `src/continuous-runner.ts`: before spawning (start, continue, retry), if below threshold set
+  phase `held_disk_low`, send one notification, re-check every 10 minutes, and continue on its
+  own when space returns. `requestStop` works in this phase. The DTO shows the phase.
+- `src/index.ts` `handleCronFire` one-shot path: skip with `Disk below minFreeDiskGb, skipping
+  cron trigger` and no session.
+- `src/session-mgr.ts`: on terminal `merged` with a registered `worktree_path`, remove `target/`
+  and `node_modules/` directly under it after checking `isStrictChild` (`src/reaper.ts:48`)
+  against the agent runs directory. Failures are logged, never thrown. The cleanup runs **at
+  grace expiry, next to `removeSessionWorktree`, after the agent process is killed**. It builds on the
+  three merge paths: `completeSession`, the inactivity-verify path, and 148's
+  `onVerifiedMerged` callback. The guard resolves the agent-runs directory once at init
+  (realpath) and is called as `isStrictChild(path.join(wt, d), realpath(agentRunsDir))` for
+  each `d` in `{target, node_modules}`, so that a symlink escape is refused.
+
+**Mini spec.**
+
+- Tier 1: helper threshold maths; runner enters and leaves `held_disk_low` with an injected
+  free-space function and fake timers; one notification per hold; cleanup removes only the two
+  directories and refuses a path outside the runs directory; **Tier 1: a `node_modules` symlink
+  pointing outside the runs dir is refused by `isStrictChild`**.
+- Tier 2: a continuous run held on low (fake) disk spawns its next session once the fake value
+  rises.
+
+**Acceptance.** ROADMAP item 155 is ticked. `npm run typecheck` and `npm test` pass.
+
+---
+
+### P2.72 — One ROADMAP item grammar, no spawn on an empty queue, cron pause gates continuous runs
+
+**Why this exists.** Three small mismatches waste sessions or surprise the operator:
+
+- `parseRoadmap` (`src/roadmap.ts:7-35`) treats any `- [ ]` line as an item, while session
+  prompts pick only `- [ ] Complete` lines. Old-format checkbox lines are orphaned with no
+  warning, and the runner's empty and no-progress checks (`src/continuous-runner.ts:188-210`)
+  count different things than the agent works on (AR-8).
+- `startRun` spawns a session even when no item is open (`src/continuous-runner.ts:306-330`):
+  32 sessions ended `queue_drained` in one week, and `*/45` fires at :00 and :45 (AR-9).
+- `cron pause` (`src/cli-server.ts:281`) only stops the schedule; a running continuous run keeps
+  spawning (AR-11).
+
+**What changes.**
+
+- `src/roadmap.ts`: items are only lines matching `^- \[( |x|X)\] Complete( · PR: .*)?$`.
+  `RoadmapTask` gains `item?: string` from 152's parsing (not here). A new
+  `strayCheckboxes(content)` returns other unchecked checkbox lines inside `## Active Roadmap`;
+  the runner logs them once per fetch as `ROADMAP lines not recognised as items`.
+- `src/continuous-runner.ts` `startRun`: when no open item remains (after 152's held set), stop
+  with `queue_empty` and do not spawn.
+- `src/cli-server.ts` `cron_pause`: also `requestStop` that repo's running continuous run
+  (stops after the current session); `cron_resume` does not auto-start it (the next cron fire
+  does). `cron_list` adds `continuous: { status, phase, stop_reason }` per entry.
+  `requestStop` throws when no run exists or the run is already stopped, so `cron_pause` must
+  catch that and treat it as a no-op.
+
+**Mini spec.**
+
+- Tier 1: parser accepts both completion-line forms, rejects plain checkboxes, reuses 152's
+  item-number attachment, reports strays; `startRun` with zero open items spawns nothing;
+  pause requests stop (missing or stopped run = no-op); `cron_list` shape.
+- Tier 2: pausing the cron while a continuous run's session is live means no next session after
+  it ends.
+
+**Acceptance.** ROADMAP item 156 is ticked. `npm run typecheck` and `npm test` pass.
+
+---
+
+### P2.73 — Opencode ACP client
+
+**Why this exists.** A repo needs to be routed to a local model (omlx Qwen) without direct HTTP access to an external API. The `opencode run` binary is invoked through a gate command (e.g. `qwen_gate.sh`) that serialises access via `flock`. Because each prompt requires a full `opencode run --format json` process, this adapter trades concurrency for simplicity and isolation.
+
+**What changes.**
+
+- **New file: `src/adapters/opencode.ts`** — `createOpenCodeAdapter(deps: OpenCodeAdapterDeps): AgentAdapter` implementing all `ACPClient` members from `src/acp.ts`:
+  - `initialize()`, `newSession()`, `newSessionWithPrompt()`, `loadSession()`, `sendPrompt()`, `cancel()`, `close()`, `kill()`, and notification mapping from opencode JSON events.
+  - Runs `opencode run --format json` gated through `deps.gateCommand` (a required string like `qwen_gate.sh`).
+  - On the first prompt per logical session, spawns a new process; on subsequent prompts, resumes with `--session <id>`.
+  - Parses every JSON event line from stdout: each line has a top-level `"sessionID"`. Supported event types: `step_start`, `text`, `step_finish` (with token counts), `tool_use`, `error`.
+  - While no JSON event has arrived (the gate lock is held), emits a heartbeat notification every N seconds so the inactivity timer resets.
+  - `kill()` terminates the underlying process regardless of gate state.
+- **Fake opencode binary**: a Tier 1/Tier 2 harness that mimics `opencode run --format json`, producing synthetic JSON events on stdout. Used by both Tier 1 and Tier 2 tests so the real binary is not required.
+
+**Mini spec.**
+- `src/adapters/opencode.ts`:
+  - `createOpenCodeAdapter(deps)` returns an `AgentAdapter` with `name = 'opencode'`.
+  - `capabilities()`: `{ events: ['session.start', 'tool.post', 'turn.end', 'session.end'], perToolMatching: false }`.
+  - `spawn(opts)`: returns an `ACPClient` wrapping a gated `opencode run --format json` process. On first prompt per session, spawns a new process; on subsequent prompts, resumes via `--session <id>`. Parses JSON event lines from stdout. Emits heartbeat notifications every N seconds while the gate lock is held (no JSON event arrived yet). `kill()` terminates the process.
+  - `deps` includes `model: string` and `gateCommand: string` from `RepoAdapterConfig`.
+
+- Tier 1 (unit):
+  - `createOpenCodeAdapter` returns an adapter with correct `name` and `capabilities()`.
+  - Fake binary produces synthetic JSON events on stdout.
+- Tier 2 (full daemon with fakes):
+  - Spawn with correct args using the fake opencode binary: assert JSON events on stdout are mapped to ACP events correctly.
+
+**Acceptance.** ROADMAP item 157 is ticked. `npm run typecheck` and `npm test` pass.
+
+---
+
+### P2.74 — Opencode repo config + MCP config + permissions
+
+Depends on 157.
+
+**Why this exists.** The opencode adapter needs explicit repo-level config: `type: 'opencode'`, a `model` field (provider/model name, reused from the existing `RepoAdapterConfig.model`), and a mandatory `gateCommand` string. The MCP config for the opencode adapter is translated into a single environment variable `OPENCODE_CONFIG_CONTENT` as a JSON string mapping server names to opencode's config structure.
+
+**What changes.**
+
+- **`src/config.ts`**: extend `RepoAdapterConfig.type` to include `'opencode'`; add field `gateCommand: string` to `RepoAdapterConfig`. In the existing parsing block, accept `type === 'opencode'` and validate:
+  - `model` is a non-empty string (already validated for claude-code).
+  - `gateCommand` is a required non-empty string (missing `gateCommand` causes config validation to fail).
+- **`src/adapters/opencode.ts`**: `McpServerEntry` objects (`{ name, command: string, args: string[], env: Array<{name,value}> }`) are translated into `OPENCODE_CONFIG_CONTENT` JSON as an object with the top-level `mcp` key: `{"mcp":{"<name>":{"type":"local","command":[executable,...args],"environment":{…},"enabled":true}},"permission":{...}}` — the `env` array becomes the `environment` object; `command`+`args` combine into the `command` array.
+- **`src/index.ts`** `buildAdapterMap`: add an opencode branch mirroring the claude-code branch; opencode is refused under `useWorkerUid` because it has no sudo uid-drop path.
+
+**Mini spec.**
+
+- `src/config.ts` validation for `opencode`:
+  - When `repo.adapter.type === 'opencode'`, `repo.adapter.model` must be a non-empty string.
+  - `repo.adapter.gateCommand` is required: missing `gateCommand` is rejected at config-validation time.
+- `src/adapters/opencode.ts`: `McpServerEntry` objects (`{ name, command, args, env }`) are translated into `OPENCODE_CONFIG_CONTENT` env variable as a JSON string with top-level `mcp` key. Each entry becomes `{ type: "local", command: [command, ...args], environment: {…}, enabled: true }`. Permission design: the adapter sets `permission` in `OPENCODE_CONFIG_CONTENT` with allow for read, edit, glob, grep, list, bash, todowrite, external_directory and deny for question, task, webfetch, websearch, doom_loop; nothing is left as `ask`; never pass `--auto`.
+- `src/index.ts` `buildAdapterMap`:
+  - Adds an opencode branch. If `useWorkerUid` is true and the adapter is opencode, refuses the session (same logic as claude-code line 818-820).
+
+- Tier 1 (unit):
+  - Config parser rejects `opencode` without `model` or without `gateCommand`.
+  - A snapshot of `OPENCODE_CONFIG_CONTENT` matches the opencode config shape with top-level `mcp` key: `{ "mcp": { "<server>": { "type": "local", "command": ["<executable>", ...], "environment": {…}, "enabled": true } }, "permission": { "read": "allow", "edit": "allow", "glob": "allow", "grep": "allow", "list": "allow", "bash": "allow", "todowrite": "allow", "external_directory": "allow", "question": "deny", "task": "deny", "webfetch": "deny", "websearch": "deny", "doom_loop": "deny" } }`.
+- Tier 2 (full daemon with fakes):
+  - Assert config validation fails when `gateCommand` is missing.
+  - Assert `OPENCODE_CONFIG_CONTENT` env variable is correctly constructed from `McpServerEntry` objects.
+  - A repo configured for opencode spawns the fake binary with model, gate and config env.
+
+**Acceptance.** ROADMAP item 158 is ticked. `npm run typecheck` and `npm test` pass. The model has a 65K-token context, so this adapter is for small items only.
+
+---
+
+### P2.75 — Opencode adapter in session metadata + restart resume
+
+Depends on 150 and 158.
+
+**Why this exists.** When the daemon restarts, it needs to know which adapter type was used for each session so it can resume correctly. The adapter name must be persisted in session metadata and read back on restart. A config change on an existing repo must not switch a session's adapter.
+
+**What changes.**
+
+- **Session metadata (`meta.json`)**: a new `adapter` field stores the adapter name (`'opencode'`, `'claude-code'`, or `'kiro'`).
+- **`src/session-mgr.ts`** `acpSpawner(sessionId, repo, isolation, adapterName?)`: a new optional `adapterName` parameter replaces the repo-lookup approach — the adapter name is passed explicitly rather than looked up from repo config.
+- **`src/index.ts`** on restart resume: read `adapter` from session metadata and pass it to `acpSpawner(sessionId, repo, isolation, meta.adapter)` so a config change does not switch a session's adapter.
+
+**Mini spec.**
+
+- `meta.json` adapter field:
+  - Stores the adapter name used when the session was originally created.
+  - Is written during session creation.
+- `src/session-mgr.ts` `acpSpawner`:
+  - New optional parameter `adapterName?: string`. When provided, bypasses repo-lookup and uses the passed adapter name directly.
+- `src/index.ts` on restart:
+  - Reads `adapter` from session metadata and passes it to `acpSpawner(sessionId, repo, isolation, meta.adapter)`.
+  - When `meta.adapter` is present, the session keeps its original adapter regardless of any repo config changes.
+
+- Tier 1 (unit):
+  - Session metadata correctly stores and retrieves the `adapter` field.
+  - `acpSpawner` with `adapterName` uses the passed adapter without looking up repo config.
+- Tier 2 (full daemon with fakes):
+  - After stopping and restarting, a session with `adapter: 'opencode'` in metadata resumes via the opencode adapter.
+  - Changing repo config after session creation does not switch the resumed session's adapter.
+
+**Acceptance.** ROADMAP item 159 is ticked. `npm run typecheck` and `npm test` pass.
+
+---
+
+### P2.76 — Pacing-aware spawning gate
+
+Depends on 151, 155, 157, 158, 159.
+
+**Why this exists.** The daemon should respect rate-limit and rate-window signals before creating new agent sessions, preventing the agent-router from burning a 5-hour window in one burst and stalling afterwards. It mirrors the held phase pattern (item 155) and builds on retry/backoff & pending timers (item 151). The `pacing` config block is optional: when absent, the gate is completely off.
+
+**What changes.**
+
+- **New file: `src/pacing-gate.ts`** — pure helpers only, no I/O on construction:
+   - `loadPacingState(filePath: string): PacingState | null` — reads the JSON file; returns `{ pct_5h, pct_7d, t }` or `null` when the file is missing, not valid JSON, or stale. When stale, emits a WARN log but returns `null` (do NOT block). The file shape is: `{"t": 1797116589.68, "pct_5h": 0.5, "pct_7d": 0.3, "level": "ok", "reset_5h": "Dec 12, 10pm (America/New_York)", "reset_7d": "Dec 12, 10pm (America/New_York)", "units_5h": null}`. The `t` value is Unix **seconds** (float), not milliseconds.
+  - `isPacingBlocked(pacing: PacingState | null, thresholds: PacingThresholds): boolean` — returns `true` when `pct_5h !== undefined && pct_5h >= thresholds.pauseAt5h` OR `pct_7d !== undefined && pct_7d >= thresholds.pauseAt7d`. Returns `false` otherwise (including when pacing is `null`).
+- **`src/config.ts`**: add `pacing?: { pacingFilePath: string; pauseAt5h?: number; pauseAt7d?: number }` to the top-level config type. No block = gate off; thresholds default to `0.90`; `pacingFilePath` has no default.
+- **`src/continuous-runner.ts`** `startRun` and `_continueRun`: before `sessionMgr.createSession()`, call the pacing gate. If blocked, set `state.phase = 'held_pacing'`, log the blocking metric(s), and schedule a `setTimeout(10 * 60 * 1000)` that re-reads the pace file and either resumes (phase back to `fetching`) or stays held. The `held_pacing` phase is treated like `held_disk_low` by the phase loop: no spawn, no `createSession`, no `items_completed` update. Opencode spawns are exempt from pacing — the gate checks the adapter name and skips pacing when the adapter is `'opencode'`.
+- **`src/index.ts`** `handleCronFire`: in the one-shot path (else branch), call the pacing gate before `sessionMgr.createSession`; if blocked, log a WARN and return early (skip this cron fire).
+- `agent-router ls` display: when `phase === 'held_pacing'`, print `held_pacing` in the Phase column alongside `held_disk_low`.
+
+**Mini spec.**
+
+   - `loadPacingState(filePath)`:
+   - Returns `{ pct_5h, pct_7d, t }` for a well-formed file (the real shape includes `level`, `reset_5h`, `reset_7d`, `units_5h: null` — those are never parsed; exposed only via logging).
+   - Returns `null` when the file does not exist, is not valid JSON, or `t` is stale: `Date.now() / 1000 - t > 1800` (stale threshold is 30 minutes in seconds, compared against the Unix-second `t` value).
+   - Stale files emit a WARN log line but never block the run.
+   - The human-readable `reset_5h` / `reset_7d` strings look like "Dec 12, 10pm (America/New_York)" and are never parsed; exposed only via logging.
+- `isPacingBlocked(pacing, thresholds)`:
+  - `true` when `pct_5h >= pauseAt5h` (default 0.90), or `pct_7d >= pauseAt7d` (default 0.90).
+  - `false` when either metric is below threshold, or pacing is `null`.
+- `_continueRun` pacing gate:
+  - Before `sessionMgr.createSession()`: call `loadPacingState`, then `isPacingBlocked`.
+  - If blocked: set `phase = 'held_pacing'`, log, schedule a 10-minute re-check timer.
+  - The `held_pacing` phase is treated like `held_disk_low` by the phase loop: no spawn, no `createSession`, no `items_completed` update.
+   - `requestStop` on a `held_pacing` run stops it at once (matching `held_disk_low` behavior).
+  - When the 10-minute re-check fires and pacing is no longer blocked, resume normally (phase → `fetching`).
+  - When the adapter name is `'opencode'`, skip the pacing gate entirely (opencode spawns are exempt).
+- `handleCronFire` one-shot pacing gate:
+   - Same gate call before `sessionMgr.createSession()`.
+   - If blocked: log WARN, return early. Opencode sessions are exempt from this gate too.
+- Config: `pacing` block is optional; no block = gate off, thresholds default to `0.90`, `pacingFilePath` has no default.
+
+- Tier 1 (unit):
+   - `loadPacingState` fixture copied from the real file's shape: `{"t": 1797116589.68, "pct_5h": 0.5, "pct_7d": 0.3, "level": "ok", "reset_5h": "Dec 12, 10pm (America/New_York)", "reset_7d": "Dec 12, 10pm (America/New_York)", "units_5h": null}`. Returns `{ pct_5h, pct_7d, t }`.
+  - `loadPacingState` returns `null` for missing file, `null` for invalid JSON, `null` for stale `t` (`Date.now()/1000 - t > 1800`).
+  - `isPacingBlocked` returns `true` when `pct_5h >= 0.90`, `true` when `pct_7d >= 0.90`, `false` when both below thresholds, `false` when pacing data is `null`.
+- Tier 2 (full daemon against FakeKiroBackend / FakeGitHubBackend):
+  - Use `TestDaemonImpl` with a pacing fixture file (a copy of the real `claude-pacing.json` shape, not a FakeSessionManager).
+  - Supply a pacing file where `pct_5h = 0.95`. Start a continuous run: assert phase transitions to `held_pacing`, assert no `createSession` call is made, assert a 10-minute re-check timer fires in mocked time.
+   - After the re-check, mutate the pacing file so `pct_5h = 0.40`: assert the daemon resumes through the normal path (phase sequence: `held_pacing` → `fetching` → `spawning` → `session_active`).
+  - Test one-shot cron path with pacing blocked: assert `createSession` is never called, a WARN log is emitted.
+  - Test missing/stale pacing file: assert the run proceeds unblocked (no pause) and a WARN log is emitted.
+  - Test opencode adapter: assert pacing gate is skipped when adapter is `'opencode'`.
+  - Test `agent-router ls` prints `held_pacing` when the run is in that phase.
+
+**Acceptance.** ROADMAP item 160 is ticked. `npm run typecheck` and `npm test` pass.
