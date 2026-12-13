@@ -294,6 +294,12 @@ export interface SessionState {
   graceTimer: ReturnType<typeof setTimeout> | undefined;
   /** Set when the complete_session MCP call is received. */
   completionFlag: boolean;
+  /**
+   * Set while completeSession or the inactivity watchdog is awaiting verify().
+   * handleVerifiedMerged is a no-op while this is set, so the verifier's merge
+   * callback cannot re-enter completeSession from inside its own verify.
+   */
+  completing: boolean;
 }
 
 export interface SessionManager {
@@ -305,6 +311,13 @@ export interface SessionManager {
   completeSession(sessionId: string, reason: string): Promise<void>;
   terminateSession(sessionId: string, reason?: 'terminated_cli' | 'terminated_web' | 'killed_by_operator', actor?: string): Promise<void>;
   getActiveSession(sessionId: string): SessionHandle | null;
+  /**
+   * Called by the verifier after it writes `termination_reason: merged`.
+   * Completes the still-registered session, as if `complete_session` had been
+   * called. No-op when the session is unregistered or a verify it started is
+   * still in flight (`completing`). Errors are logged, never thrown.
+   */
+  handleVerifiedMerged(sessionId: string): void;
   resumeSessions(): Promise<{ resumed: number; terminated: number }>;
   shutdown(): Promise<void>;
 
@@ -659,10 +672,20 @@ export function createSessionManager(deps: {
         lifetimeTimer: undefined,
         graceTimer: undefined,
         completionFlag: false,
+        completing: false,
       };
       sessionStates.set(sessionId, state);
     }
     return state;
+  }
+
+  /**
+   * Set or clear the `completing` flag. Clearing never creates state, so a
+   * verify that settles after the session was torn down cannot leak an entry.
+   */
+  function setCompleting(sessionId: string, value: boolean): void {
+    const state = value ? getOrCreateState(sessionId) : sessionStates.get(sessionId);
+    if (state !== undefined) state.completing = value;
   }
 
   /** Clear pending wakes for all PRs registered to a session. */
@@ -744,6 +767,7 @@ export function createSessionManager(deps: {
       void (async () => {
         let verifyResult: VerifyResult | null = null;
         if (verify !== undefined) {
+          setCompleting(sessionId, true);
           try {
             const deadline = new Promise<'verify_timeout'>((resolve) =>
               setTimeout(() => resolve('verify_timeout'), verifyDeadlineMs),
@@ -762,6 +786,8 @@ export function createSessionManager(deps: {
             const msg = err instanceof Error ? err.message : String(err);
             log.error('Inactivity-watchdog verify threw', { sessionId, error: msg });
             // Fall through with verifyResult=null → treat as no verifier
+          } finally {
+            setCompleting(sessionId, false);
           }
         }
 
@@ -1332,7 +1358,13 @@ export function createSessionManager(deps: {
       // the agent's reason directly — that's the only signal we have.
       let verifierWroteTerminal = false;
       if (verify !== undefined) {
-        const result = await verify(sessionId);
+        setCompleting(sessionId, true);
+        let result: VerifyResult;
+        try {
+          result = await verify(sessionId);
+        } finally {
+          setCompleting(sessionId, false);
+        }
         if (result.verified) {
           verifierWroteTerminal = true;
         } else if (result.reason === 'prs_still_open') {
@@ -1472,6 +1504,18 @@ export function createSessionManager(deps: {
       onSessionEnd?.(sessionId);
 
       log.info('Session terminated', { sessionId, reason, actor });
+    },
+
+    handleVerifiedMerged(sessionId: string): void {
+      if (!registry.has(sessionId)) return;
+      const state = sessionStates.get(sessionId);
+      if (state?.completing === true) return;
+      // A grace timer means completeSession already ran; don't end it twice.
+      if (state?.graceTimer !== undefined) return;
+      manager.completeSession(sessionId, 'merged').catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        log.error('handleVerifiedMerged: completeSession failed', { sessionId, error: msg });
+      });
     },
 
     getActiveSession(sessionId: string): SessionHandle | null {

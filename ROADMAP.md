@@ -33,33 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 148. Verifier calls `completeSession` on verified-merged open sessions
-
-`verifySession` (`src/verify-session.ts`, built by `createVerifier` at `src/index.ts:699`) writes
-`status: completed` and `termination_reason: merged` to session meta and returns, but does not
-call `sessionMgr.completeSession`. `completeSession` (`src/session-mgr.ts:1335`) is the only
-path that starts the grace timer and fires `onSessionEnded` (`src/index.ts:259`), which drives
-the continuous runner's hand-off. If the agent's turn ends before it calls the
-`complete_session` MCP tool (it got a nudge at merge time, printed a stopping message and went
-idle), the session lingers and the continuous runner stalls until the 60-minute inactivity
-timeout or a manual `agent-router complete-session`. Give `createVerifier` a late-bound
-`onVerifiedMerged(sessionId)` callback (the verifier is constructed before the session
-manager at `src/index.ts:776`, so it cannot take `sessionMgr` directly) that calls
-`sessionMgr.completeSession(sessionId, 'merged')` when the session is still registered;
-`completeSession` already tolerates verifier-written terminal meta (`verifierWroteTerminal`,
-`src/session-mgr.ts:1366`). A `completing` flag is set **before** `await verify()` in
-`completeSession` and in the inactivity watchdog path; `onVerifiedMerged` is a no-op when the
-flag is set. Tier 1: (a) agent `complete_session` on a merged PR triggers exactly one
-`completeSession` and one `onSessionEnd`; (b) an inactivity-path verify sets the flag but
-does not call the callback. Tier 2: a fake agent that goes idle after its PR merges without
-calling `complete_session` is completed and the continuous runner starts the next session
-within the grace period.
-
-- Spec: `BACKLOG.md § P2.66`
-- [ ] Complete · PR: —
-
----
-
 ### 149. Reaper uses only registered worktree paths (no name-guessing)
 
 `resolveWorktreePath` (`src/reaper.ts:283-287`) falls back to `discoverWorktree`, which parses
@@ -318,6 +291,33 @@ Depends on 151, 155, 157, 158, 159. Pure helpers `loadPacingState(filePath)` and
 ---
 
 ## Completed
+
+### 148. Verifier calls `completeSession` on verified-merged open sessions
+
+`verifySession` (`src/verify-session.ts`, built by `createVerifier` at `src/index.ts:699`) writes
+`status: completed` and `termination_reason: merged` to session meta and returns, but does not
+call `sessionMgr.completeSession`. `completeSession` (`src/session-mgr.ts:1335`) is the only
+path that starts the grace timer and fires `onSessionEnded` (`src/index.ts:259`), which drives
+the continuous runner's hand-off. If the agent's turn ends before it calls the
+`complete_session` MCP tool (it got a nudge at merge time, printed a stopping message and went
+idle), the session lingers and the continuous runner stalls until the 60-minute inactivity
+timeout or a manual `agent-router complete-session`. Give `createVerifier` a late-bound
+`onVerifiedMerged(sessionId)` callback (the verifier is constructed before the session
+manager at `src/index.ts:776`, so it cannot take `sessionMgr` directly) that calls
+`sessionMgr.completeSession(sessionId, 'merged')` when the session is still registered;
+`completeSession` already tolerates verifier-written terminal meta (`verifierWroteTerminal`,
+`src/session-mgr.ts:1366`). A `completing` flag is set **before** `await verify()` in
+`completeSession` and in the inactivity watchdog path; `onVerifiedMerged` is a no-op when the
+flag is set. Tier 1: (a) agent `complete_session` on a merged PR triggers exactly one
+`completeSession` and one `onSessionEnd`; (b) an inactivity-path verify sets the flag but
+does not call the callback. Tier 2: a fake agent that goes idle after its PR merges without
+calling `complete_session` is completed and the continuous runner starts the next session
+within the grace period.
+
+- Spec: `BACKLOG.md § P2.66`
+- [x] Complete · PR: #225
+
+---
 
 ### 147. Add client test outcomes to CI PR report
 

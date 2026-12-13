@@ -39,8 +39,15 @@ export function createVerifier(deps: {
   sessionFiles: SessionFiles;
   github: GitHubClient;
   log: Logger;
+  /**
+   * Called once when this verify writes `termination_reason: merged`. Lets the
+   * session manager finish a session whose agent went idle without calling
+   * `complete_session`. Not called for `closed_without_merge` or on an
+   * idempotent second verify.
+   */
+  onVerifiedMerged?: (sessionId: string) => void;
 }): VerifySessionFn {
-  const { sessionFiles, github, log } = deps;
+  const { sessionFiles, github, log, onVerifiedMerged } = deps;
   const inFlight = new Map<string, Promise<VerifyResult>>();
 
   return async function verifySession(sessionId: string): Promise<VerifyResult> {
@@ -144,6 +151,15 @@ export function createVerifier(deps: {
       }
 
       log.info('Session verified', { sessionId, termination_reason });
+
+      if (termination_reason === 'merged' && onVerifiedMerged !== undefined) {
+        try {
+          onVerifiedMerged(sessionId);
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : String(err);
+          log.error('verifySession: onVerifiedMerged callback threw', { sessionId, error: message });
+        }
+      }
       return { verified: true, termination_reason };
     })();
 

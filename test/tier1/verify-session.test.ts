@@ -309,3 +309,80 @@ describe('error contract', () => {
     await expect(verifySession('nope')).resolves.toBeDefined();
   });
 });
+
+describe('onVerifiedMerged callback', () => {
+  const log = () => createLogger({ level: 'error', output: () => {} });
+
+  function build(onVerifiedMerged: (id: string) => void) {
+    const gh = createFakeGitHub();
+    const fake = createFakeSessionFiles();
+    const verify = createVerifier({
+      sessionFiles: fake.files,
+      github: gh,
+      log: log(),
+      onVerifiedMerged,
+    });
+    return { verify, gh, fake };
+  }
+
+  it('is called exactly once when an all-merged verify writes merged', async () => {
+    const calls: string[] = [];
+    const { verify, gh, fake } = build((id) => calls.push(id));
+    fake.state.metas.set('sess-1', makeMeta([{ repo: 'o/r', pr_number: 1 }]));
+    gh.setState('o/r', 1, { number: 1, state: 'closed', merged: true, mergeCommitSha: 'abc', headSha: null });
+
+    const result = await verify('sess-1');
+
+    expect(result).toEqual({ verified: true, termination_reason: 'merged' });
+    expect(calls).toEqual(['sess-1']);
+  });
+
+  it('is not called on a repeat verify (already_verified)', async () => {
+    const calls: string[] = [];
+    const { verify, gh, fake } = build((id) => calls.push(id));
+    fake.state.metas.set('sess-1', makeMeta([{ repo: 'o/r', pr_number: 1 }]));
+    gh.setState('o/r', 1, { number: 1, state: 'closed', merged: true, mergeCommitSha: 'abc', headSha: null });
+
+    await verify('sess-1');
+    const second = await verify('sess-1');
+
+    expect(second).toEqual({ verified: false, reason: 'already_verified' });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('is not called when the PR closed without merge', async () => {
+    const calls: string[] = [];
+    const { verify, gh, fake } = build((id) => calls.push(id));
+    fake.state.metas.set('sess-1', makeMeta([{ repo: 'o/r', pr_number: 1 }]));
+    gh.setState('o/r', 1, { number: 1, state: 'closed', merged: false, mergeCommitSha: null, headSha: null });
+
+    const result = await verify('sess-1');
+
+    expect(result).toEqual({ verified: true, termination_reason: 'closed_without_merge' });
+    expect(calls).toEqual([]);
+  });
+
+  it('is not called while a PR is still open', async () => {
+    const calls: string[] = [];
+    const { verify, gh, fake } = build((id) => calls.push(id));
+    fake.state.metas.set('sess-1', makeMeta([{ repo: 'o/r', pr_number: 1 }]));
+    gh.setState('o/r', 1, { number: 1, state: 'open', merged: false, mergeCommitSha: null, headSha: null });
+
+    await verify('sess-1');
+
+    expect(calls).toEqual([]);
+  });
+
+  it('a throwing callback does not change the verify result or the written meta', async () => {
+    const { verify, gh, fake } = build(() => {
+      throw new Error('callback boom');
+    });
+    fake.state.metas.set('sess-1', makeMeta([{ repo: 'o/r', pr_number: 1 }]));
+    gh.setState('o/r', 1, { number: 1, state: 'closed', merged: true, mergeCommitSha: 'abc', headSha: null });
+
+    const result = await verify('sess-1');
+
+    expect(result).toEqual({ verified: true, termination_reason: 'merged' });
+    expect(fake.state.metas.get('sess-1')?.termination_reason).toBe('merged');
+  });
+});

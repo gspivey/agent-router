@@ -696,7 +696,14 @@ async function main(): Promise<void> {
   }
   let tokenResolver = createTokenResolver(resolverCfg);
   const github = createGitHubClient({ tokenResolver: (o, r) => tokenResolver(o, r) });
-  const verifySession = createVerifier({ sessionFiles, github, log });
+  // The verifier is built before the session manager, so the merge callback is
+  // late-bound: it reads `sessionMgr` only when a verify fires, after startup.
+  const verifySession = createVerifier({
+    sessionFiles,
+    github,
+    log,
+    onVerifiedMerged: (sessionId: string) => sessionMgr.handleVerifiedMerged(sessionId),
+  });
   log.info('Verification core initialized');
 
   const adapter = createKiroAdapter({ kiroPath: config.kiroPath, log });
