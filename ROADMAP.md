@@ -142,7 +142,7 @@ increments only on `merged` (and `blocked`, from 152). Tier 1: guard cases; back
 timeout is retried without CLI input.
 
 - Spec: `BACKLOG.md § P2.67`
-- [ ] Complete · PR: —
+- Held: spec review round 3 pending (not queued)
 
 ---
 
@@ -178,7 +178,7 @@ ends its session and the next continuous session receives the held item in its s
 `item` is written at session start.
 
 - Spec: `BACKLOG.md § P2.68`
-- [ ] Complete · PR: —
+- Held: spec review round 3 pending (not queued)
 
 ---
 
@@ -199,7 +199,7 @@ PR, `0` disables; prefix resolution. Tier 2: a fake agent that ends its first tu
 receives the re-prompt.
 
 - Spec: `BACKLOG.md § P2.69`
-- [ ] Complete · PR: —
+- Held: spec review round 3 pending (not queued)
 
 ---
 
@@ -229,7 +229,7 @@ fake GitHub that returns 403 for all three endpoints sends no nudge; a 200 check
 results on a fresh SHA fires one nudge.
 
 - Spec: `BACKLOG.md § P2.70`
-- [ ] Complete · PR: —
+- Held: spec review round 3 pending (not queued)
 
 ---
 
@@ -255,7 +255,7 @@ pointing outside the runs dir (Tier 1: a `node_modules` symlink escaping is refu
 free-space value rises.
 
 - Spec: `BACKLOG.md § P2.71`
-- [ ] Complete · PR: —
+- Held: spec review round 3 pending (not queued)
 
 ---
 
@@ -277,7 +277,7 @@ state. Uses 152's held set for "open". Tier 1 for each rule. Tier 2: a paused cr
 running continuous run does not spawn the next item.
 
 - Spec: `BACKLOG.md § P2.72`
-- [ ] Complete · PR: —
+- Held: spec review round 3 pending (not queued)
 
 ---
 
@@ -286,7 +286,7 @@ running continuous run does not spawn the next item.
 New file `src/adapters/opencode.ts` implementing all `ACPClient` members from `src/acp.ts` over one `opencode run --format json` per prompt. The adapter factory takes `model` and `gateCommand` as dependencies. On the first prompt per logical session, spawns a new process gated through `gateCommand` (e.g. `qwen_gate.sh`); on subsequent prompts, resumes with `--session <id>`. Every JSON event line from stdout has a top-level `sessionID` for continuation. While no JSON event has arrived (the gate lock is held), emit a heartbeat notification every N seconds so the inactivity timer resets. Provide a **fake opencode binary** for Tier 1/Tier 2 testing. Routing is per-repo only (the agent picks the item). Tier 1: adapter factory, fake binary. Tier 2: spawn with correct args, fake binary parses JSON events.
 
 - Spec: `BACKLOG.md § P2.73`
-- [ ] Complete · PR: —
+- Held: spec review round 3 pending (not queued)
 
 ---
 
@@ -295,7 +295,7 @@ New file `src/adapters/opencode.ts` implementing all `ACPClient` members from `s
 Depends on 157. The opencode adapter needs explicit repo-level config (`type: 'opencode'`, `model` reused from existing `RepoAdapterConfig`, new required field `gateCommand: string`). `src/config.ts` extends `RepoAdapterConfig.type` to include `'opencode'` and adds `gateCommand`; validation rejects opencode without `model` or `gateCommand`. `src/index.ts` `buildAdapterMap` gets an opencode branch (mirrors the claude-code branch, including refusal under `useWorkerUid` since opencode has no sudo uid-drop path). `src/adapters/opencode.ts` translates each `McpServerEntry` (with `command`, `args`, `env: Array<{name,value}>`) into `OPENCODE_CONFIG_CONTENT` as a JSON string with the top-level `mcp` key: `{"mcp":{"<name>":{"type":"local","command":[executable,...args],"environment":{…},"enabled":true}},"permission":{...}}` — the `env` array becomes the `environment` object; `command`+`args` combine into the `command` array. Permission design: the adapter sets `permission` in `OPENCODE_CONFIG_CONTENT` with allow for read, edit, glob, grep, list, bash, todowrite, external_directory and deny for question, task, webfetch, websearch, doom_loop; nothing is left as `ask`; never pass `--auto`. Tier 1: config validation and a snapshot of `OPENCODE_CONFIG_CONTENT` including `permission`. Tier 2: a repo configured for opencode spawns the fake binary with model, gate and config env. The model has a 65K-token context, so this adapter is for small items only.
 
 - Spec: `BACKLOG.md § P2.74`
-- [ ] Complete · PR: —
+- Held: spec review round 3 pending (not queued)
 
 ---
 
@@ -304,7 +304,7 @@ Depends on 157. The opencode adapter needs explicit repo-level config (`type: 'o
 Depends on 150 and 158. `src/session-mgr.ts` `acpSpawner(sessionId, repo, isolation, adapterName?)` — a new optional `adapterName` parameter. `meta.adapter` written at session creation. On daemon restart, resume reads `meta.adapter` from session metadata and passes it to `acpSpawner` so a config change does not switch a session's adapter. Tier 1 and Tier 2 to match.
 
 - Spec: `BACKLOG.md § P2.75`
-- [ ] Complete · PR: —
+- Held: spec review round 3 pending (not queued)
 
 ---
 
@@ -313,7 +313,7 @@ Depends on 150 and 158. `src/session-mgr.ts` `acpSpawner(sessionId, repo, isolat
 Depends on 151, 155, 157, 158, 159. Pure helpers `loadPacingState(filePath)` and `isPacingBlocked(pacing, thresholds)` in `src/pacing-gate.ts`. `pacing` config block in `src/config.ts` (optional: `pacingFilePath: string; pauseAt5h?: number; pauseAt7d?: number` — no default path, no block = gate off, thresholds default to 0.90). `src/continuous-runner.ts` in `startRun` and `_continueRun`: before `sessionMgr.createSession()`, read the pacing file and apply the gate for every spawn path (continuous start, continue, retry, and one-shot cron). The file contains `t` (Unix seconds, float); `Date.now()/1000 - t > 1800` (30 min) = stale, emit WARN and return null (does NOT block). Missing, invalid, or stale file: log WARN, proceed unblocked. Blocked: `state.phase = 'held_pacing'`, log the blocking metric(s), schedule a `setTimeout(10 * 60 * 1000)` that re-reads the pace file and either resumes (`phase → fetching`) or stays held. `held_pacing` treated like `held_disk_low` by the phase loop (no spawn, no `items_completed`). `requestStop` stops a held run at once. `agent-router ls` shows `held_pacing`. Opencode sessions are exempt. Tier 1: pure helpers, fake file fixture. Tier 2: `TestDaemonImpl` with pacing fixture (no `FakeSessionManager`).
 
 - Spec: `BACKLOG.md § P2.76`
-- [ ] Complete · PR: —
+- Held: spec review round 3 pending (not queued)
 
 ---
 
