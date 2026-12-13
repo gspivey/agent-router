@@ -11,6 +11,7 @@ describe('SessionState type', () => {
       lifetimeTimer: undefined,
       graceTimer: undefined,
       completionFlag: false,
+      completing: false,
     };
 
     expect(state.inactivityTimer).toBeUndefined();
@@ -26,17 +27,19 @@ describe('SessionState type', () => {
       lifetimeTimer: timer,
       graceTimer: timer,
       completionFlag: true,
+      completing: true,
     };
 
     expect(state.inactivityTimer).toBe(timer);
     expect(state.lifetimeTimer).toBe(timer);
     expect(state.graceTimer).toBe(timer);
     expect(state.completionFlag).toBe(true);
+    expect(state.completing).toBe(true);
 
     clearTimeout(timer);
   });
 
-  it('consolidates exactly 4 fields (3 timers + 1 flag)', () => {
+  it('consolidates exactly 5 fields (3 timers + 2 flags)', () => {
     // Structural assertion: the interface has exactly the expected keys.
     // This prevents drift where someone adds a field without updating tests.
     const state: SessionState = {
@@ -44,10 +47,12 @@ describe('SessionState type', () => {
       lifetimeTimer: undefined,
       graceTimer: undefined,
       completionFlag: false,
+      completing: false,
     };
 
     const keys = Object.keys(state).sort();
     expect(keys).toEqual([
+      'completing',
       'completionFlag',
       'graceTimer',
       'inactivityTimer',
