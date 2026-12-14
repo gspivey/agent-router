@@ -283,6 +283,29 @@ different projects when `useWorkerUid` is on, but operators running high-sensiti
 should restart between projects. Full per-session-uid isolation is deferred. See
 `.kiro/specs/agent-process-isolation/requirements.md` for the complete threat model.
 
+## OOM resilience
+
+systemd's default `OOMPolicy=stop` stops the whole `agent-router.service` when any process in its
+cgroup is OOM-killed (for example, a Vitest worker run by a session). A clean stop leaves sessions
+that have a Kiro session id `active` with a `shutdown_at` stamp, and the next start reloads them via
+`session/load`. The daemon then injects a router prompt telling the agent the daemon restarted, so it
+can check `git status` and continue. A session is resumed at most twice this way; a third restart
+abandons it with `terminated_by_restart`.
+
+To keep the service up through a child OOM kill, set `OOMPolicy=continue` on the unit. This is an
+operator step, because the unit file lives outside the repo:
+
+```bash
+sudo systemctl edit agent-router
+# add, in the drop-in that opens:
+#   [Service]
+#   OOMPolicy=continue
+sudo systemctl daemon-reload && sudo systemctl restart agent-router
+```
+
+Known limit: continuous-run state is held in memory. After a restart, a resumed session's end has no
+run to continue, so the continuous chain only resumes at the next cron fire.
+
 ## Config hot-reload and `ENV:` limitations
 
 The daemon watches `config.json` for changes and hot-reloads reloadable fields (repos, cron schedules, rate limits, session timeouts, tokens hardcoded in the file) without dropping active sessions. However, some fields require a full daemon restart to take effect:

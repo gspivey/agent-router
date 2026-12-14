@@ -158,11 +158,29 @@ function readAuthHeaders(): Record<string, string> {
   return { Authorization: `Bearer ${token}` };
 }
 
+/** Drop kiro_session_id so shutdown treats the session as non-resumable (P2.64). */
+function clearKiroSessionId(sessionId: string): void {
+  const metaPath = path.join(rootDir, 'sessions', sessionId, 'meta.json');
+  const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as Record<string, unknown>;
+  delete meta['kiro_session_id'];
+  fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2) + '\n');
+}
+
+function readSessionEndedEntries(sessionId: string): Array<Record<string, unknown>> {
+  const streamPath = path.join(rootDir, 'sessions', sessionId, 'stream.log');
+  const content = fs.readFileSync(streamPath, 'utf-8');
+  return content
+    .split('\n')
+    .filter((l) => l.length > 0)
+    .map((l) => { try { return JSON.parse(l) as Record<string, unknown>; } catch { return null; } })
+    .filter((e): e is Record<string, unknown> => e !== null && e['type'] === 'session_ended');
+}
+
 describe('Property 20: Graceful Shutdown Leaves No Active Sessions', () => {
-  it('after shutdown, no session meta.json has status active', async () => {
+  it('after shutdown, every active session is resumable (stamped shutdown_at)', async () => {
     setupDaemon(SLOW_MULTI_PROMPT);
 
-    // Create two sessions
+    // Create two sessions (both carry a kiro_session_id, so both are resumable)
     const handle1 = await mgr.createSession('Task one');
     const handle2 = await mgr.createSession('Task two');
 
@@ -173,52 +191,54 @@ describe('Property 20: Graceful Shutdown Leaves No Active Sessions', () => {
     // Trigger shutdown
     await mgr.shutdown();
 
-    // Verify: no session on disk has status 'active'
+    // Verify: any session still 'active' on disk was left for resume with shutdown_at
     const sessionsDir = path.join(rootDir, 'sessions');
     const sessionDirs = fs.readdirSync(sessionsDir);
     for (const dir of sessionDirs) {
       const metaPath = path.join(sessionsDir, dir, 'meta.json');
       if (!fs.existsSync(metaPath)) continue;
-      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as { status: string };
-      expect(meta.status).not.toBe('active');
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as { status: string; shutdown_at?: number };
+      if (meta.status === 'active') {
+        expect(typeof meta.shutdown_at).toBe('number');
+      }
     }
+    expect(sf.readMeta(handle1.sessionId).status).toBe('active');
+    expect(sf.readMeta(handle2.sessionId).status).toBe('active');
   }, 15_000);
 
-  it('shutdown writes termination_reason for all terminated sessions', async () => {
+  it('shutdown writes termination_reason for non-resumable sessions', async () => {
     setupDaemon(SLOW_MULTI_PROMPT);
 
     const handle = await mgr.createSession('Task one');
     await waitForStreamEntry(rootDir, handle.sessionId, 'prompt_injected');
+    clearKiroSessionId(handle.sessionId);
 
     await mgr.shutdown();
 
     const meta = sf.readMeta(handle.sessionId);
-    expect(meta.status).not.toBe('active');
-    expect(meta.termination_reason).not.toBeNull();
+    expect(meta.status).toBe('abandoned');
+    expect(meta.termination_reason).toBe('shutdown');
     expect(meta.completed_at).not.toBeNull();
   }, 15_000);
 
-  it('shutdown emits session_ended in stream.log for every terminated session', async () => {
+  it('shutdown emits session_ended only for terminated (non-resumable) sessions', async () => {
     setupDaemon(SLOW_MULTI_PROMPT);
 
-    const handle1 = await mgr.createSession('Task one');
-    const handle2 = await mgr.createSession('Task two');
-    await waitForStreamEntry(rootDir, handle1.sessionId, 'prompt_injected');
-    await waitForStreamEntry(rootDir, handle2.sessionId, 'prompt_injected');
+    const resumable = await mgr.createSession('Task one');
+    const plain = await mgr.createSession('Task two');
+    await waitForStreamEntry(rootDir, resumable.sessionId, 'prompt_injected');
+    await waitForStreamEntry(rootDir, plain.sessionId, 'prompt_injected');
+    clearKiroSessionId(plain.sessionId);
 
     await mgr.shutdown();
 
-    // Both sessions must have session_ended entries
-    for (const sessionId of [handle1.sessionId, handle2.sessionId]) {
-      const streamPath = path.join(rootDir, 'sessions', sessionId, 'stream.log');
-      const content = fs.readFileSync(streamPath, 'utf-8');
-      const lines = content.split('\n').filter((l) => l.length > 0);
-      const endedEntries = lines
-        .map((l) => { try { return JSON.parse(l) as Record<string, unknown>; } catch { return null; } })
-        .filter((e): e is Record<string, unknown> => e !== null && e['type'] === 'session_ended');
-      expect(endedEntries.length).toBeGreaterThanOrEqual(1);
-      expect(endedEntries[endedEntries.length - 1]!['reason']).toBe('shutdown');
-    }
+    // The resumable session is not terminal: no session_ended
+    expect(readSessionEndedEntries(resumable.sessionId)).toHaveLength(0);
+
+    // The non-resumable session is terminal: exactly one session_ended with reason shutdown
+    const endedEntries = readSessionEndedEntries(plain.sessionId);
+    expect(endedEntries).toHaveLength(1);
+    expect(endedEntries[0]!['reason']).toBe('shutdown');
   }, 15_000);
 });
 

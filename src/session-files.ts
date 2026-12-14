@@ -31,6 +31,17 @@ export interface SessionMeta {
     | 'terminated_by_restart'
     | 'no_work_available';
   kiro_session_id?: string;
+  /**
+   * Unix seconds stamped by a clean daemon shutdown that left this session
+   * resumable (status stays `active`). `null` after resumeSessions() clears it.
+   * Its presence marks an OOM/stop-resume session for the resume path.
+   */
+  shutdown_at?: number | null;
+  /**
+   * Number of daemon-restart resumes this session has had. Never cleared.
+   * resumeSessions() abandons a shutdown-marked session once this reaches 2.
+   */
+  resume_count?: number;
   prs: Array<{ repo: string; pr_number: number; registered_at: number; merged_at?: number }>;
   /** Project name this session is bound to for write operations. */
   bound_project?: string;
