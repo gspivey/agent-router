@@ -128,7 +128,7 @@ function buildHarness(github: GitHubClient): Harness {
     repos: [{ owner: OWNER, name: REPO_NAME, continuous: true, baseBranch: 'development' }],
   } as unknown as AgentRouterConfig;
 
-  const runner = createContinuousRunner({ config, sessionMgr: mgr, github, log });
+  const runner = createContinuousRunner({ getConfig: () => config, sessionMgr: mgr, github, log });
   runnerRef = runner;
 
   return { mgr, runner, verify };
@@ -160,7 +160,7 @@ describe('ROADMAP 148: verified merge hands off to the continuous runner', () =>
     const { mgr, runner, verify } = buildHarness(github);
 
     try {
-      await runner.startRun({ ...CRON_ENTRY, promptFile }, REPO_CONFIG);
+      await runner.startRun({ ...CRON_ENTRY, promptFile }, REPO_CONFIG, 'cron');
       await waitUntil(() => typeof runner.getRunState(REPO)?.current_session_id === 'string');
       const s1 = runner.getRunState(REPO)!.current_session_id!;
 

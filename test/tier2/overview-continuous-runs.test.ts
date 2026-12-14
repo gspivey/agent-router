@@ -71,6 +71,7 @@ function makeRunningDTO(repo: string): ContinuousRunDTO {
   return {
     repo,
     status: 'running',
+    trigger: 'cron',
     items_completed: 2,
     current_session_id: 'sess-xyz',
     started_at: Math.floor(Date.now() / 1000) - 60,

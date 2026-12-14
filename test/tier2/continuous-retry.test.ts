@@ -115,7 +115,7 @@ describe('P2.67a: continuous run retries a timed-out session', () => {
     } as unknown as AgentRouterConfig;
 
     runner = createContinuousRunner({
-      config,
+      getConfig: () => config,
       sessionMgr: mgr,
       github,
       log,
@@ -131,7 +131,7 @@ describe('P2.67a: continuous run retries a timed-out session', () => {
       promptFile: path.join(rootDir, 'prompt.md'),
     };
 
-    await runner.startRun(cronEntry, repoConfig);
+    await runner.startRun(cronEntry, repoConfig, 'cron');
     const s1 = runner.getRunState(REPO)!.current_session_id!;
     expect(s1).toBeTruthy();
 

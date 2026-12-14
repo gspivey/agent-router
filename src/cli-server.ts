@@ -8,6 +8,7 @@ import type { SessionFiles } from './session-files.js';
 import type { Database } from './db.js';
 import type { ScheduledTask } from 'node-cron';
 import type { TokenStore } from './token-store.js';
+import type { AgentRouterConfig } from './config.js';
 
 export interface CronEntry {
   name: string;
@@ -34,7 +35,8 @@ export interface CliRequest {
     | 'tokens_status'
     | 'register_worktree'
     | 'report_outcome'
-    | 'stop_continuous';
+    | 'stop_continuous'
+    | 'start_continuous';
   [key: string]: unknown;
 }
 
@@ -79,9 +81,12 @@ export function createCliServer(deps: {
   agentRunsDir?: string;
   attemptOutcomeSink?: AttemptOutcomeSink;
   continuousRunner?: import('./continuous-runner.js').ContinuousRunner;
+  /** Current config (hot-reloaded); `start_continuous` looks up the repo's cron entry here. */
+  getConfig?: () => AgentRouterConfig;
 }): CliServer {
   const { socketPath, sessionMgr, sessionFiles, log, db, cronTasks, cronEntries, tokenStore, agentRunsDir, attemptOutcomeSink } = deps;
   const continuousRunner = deps.continuousRunner;
+  const getConfig = deps.getConfig;
 
   let server: net.Server | null = null;
   const activeConnections = new Set<net.Socket>();
@@ -104,6 +109,37 @@ export function createCliServer(deps: {
         throw new Error('Continuous runner not configured');
       }
       continuousRunner.requestStop(repo);
+      return { ok: true };
+    },
+
+    async start_continuous(req: CliRequest): Promise<Record<string, unknown>> {
+      const repo = req['repo'];
+      if (typeof repo !== 'string' || repo.length === 0) {
+        throw new Error('Missing or empty "repo" parameter');
+      }
+      if (!continuousRunner || !getConfig) {
+        throw new Error('Continuous runner not configured');
+      }
+      const config = getConfig();
+      const repoConfig = config.repos.find((r) => `${r.owner}/${r.name}` === repo);
+      if (repoConfig === undefined) {
+        throw new Error(`Repo "${repo}" is not configured`);
+      }
+      if (repoConfig.continuous !== true) {
+        throw new Error(`Repo "${repo}" is not a continuous repo (set continuous: true)`);
+      }
+      if (continuousRunner.getRunState(repo)?.status === 'running') {
+        throw new Error(`A continuous run for "${repo}" is already running`);
+      }
+      // A one-shot or manual session for this repo would collide with the run's first session.
+      if (sessionMgr.hasActiveSessionForRepo(repo)) {
+        throw new Error(`Active session already exists for repo "${repo}"`);
+      }
+      const cronEntry = config.cron.find((c) => c.repo === repo);
+      if (cronEntry === undefined) {
+        throw new Error(`No cron entry for repo "${repo}"; the continuous run needs one for its prompt`);
+      }
+      await continuousRunner.startRun(cronEntry, repoConfig, 'cli');
       return { ok: true };
     },
 

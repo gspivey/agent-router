@@ -930,6 +930,43 @@ async function cmdStopContinuous(args: string[]): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// Subcommand: start-continuous
+// ---------------------------------------------------------------------------
+
+async function cmdStartContinuous(args: string[]): Promise<void> {
+  let repo: string | undefined;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--repo') {
+      repo = args[++i];
+    }
+  }
+
+  if (repo === undefined || repo.length === 0) {
+    process.stderr.write('Usage: agent-router start-continuous --repo <owner/repo>\n');
+    process.exit(1);
+  }
+
+  // Validate format: must contain exactly one '/'
+  const slashCount = (repo.match(/\//g) ?? []).length;
+  if (slashCount !== 1 || repo.startsWith('/') || repo.endsWith('/')) {
+    process.stderr.write(`Error: --repo must be in "owner/name" format, got "${repo}"\n`);
+    process.exit(1);
+  }
+
+  const socketPath = resolveSocketPath();
+  const result = await sendToDaemon(socketPath, { op: 'start_continuous', repo });
+
+  if (result['error'] !== undefined) {
+    process.stderr.write(`Error: ${result['error'] as string}\n`);
+    process.exit(1);
+  }
+
+  process.stdout.write(`Continuous run started for ${repo} (trigger: cli).\n`);
+}
+
+// ---------------------------------------------------------------------------
 // Subcommand: prune-sessions
 // ---------------------------------------------------------------------------
 
@@ -1151,6 +1188,7 @@ Commands:
   complete-session --session-id <id> --reason <reason>
                                            Signal session completion
   stop-continuous --repo <owner/repo>      Stop a continuous run after the current item
+  start-continuous --repo <owner/repo>     Start a stopped continuous run (trigger: cli)
   cron [list|pause <name>|resume <name>]   Manage cron schedules
   tokens status [--check]                  Show token health and expiry status
   prune-sessions [--retention-days N] [--dry-run] [--verbose]
@@ -1192,6 +1230,9 @@ async function main(): Promise<void> {
       break;
     case 'stop-continuous':
       await cmdStopContinuous(subArgs);
+      break;
+    case 'start-continuous':
+      await cmdStartContinuous(subArgs);
       break;
     case 'cron':
       await cmdCron(subArgs);

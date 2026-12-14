@@ -135,7 +135,7 @@ function buildHarness(github: GitHubClient): TestHarness {
   } as unknown as AgentRouterConfig;
 
   const runner = createContinuousRunner({
-    config,
+    getConfig: () => config,
     sessionMgr: mgr,
     github,
     log,
@@ -200,7 +200,7 @@ describe('T2-CONT-1: happy path (two items)', () => {
 
     try {
       // Start continuous run
-      await runner.startRun(cronEntry, REPO_CONFIG);
+      await runner.startRun(cronEntry, REPO_CONFIG, 'cron');
 
       // Verify S1 was created
       let s1Id = runner.getRunState(REPO)?.current_session_id;
@@ -272,7 +272,7 @@ describe('T2-CONT-2: item failure stops chain', () => {
 
     try {
       // Start continuous run
-      await runner.startRun(cronEntry, REPO_CONFIG);
+      await runner.startRun(cronEntry, REPO_CONFIG, 'cron');
 
       let s1Id = runner.getRunState(REPO)?.current_session_id;
       if (!s1Id) {
@@ -361,7 +361,7 @@ describe('T2-CONT-3: stop-continuous between items', () => {
 
     try {
       // Start the continuous run — S1 is now active in session_active phase
-      await runner.startRun(cronEntry, REPO_CONFIG);
+      await runner.startRun(cronEntry, REPO_CONFIG, 'cron');
 
       const s1Id = runner.getRunState(REPO)?.current_session_id;
       if (!s1Id) {
@@ -463,7 +463,7 @@ describe('T2-CONT-6: non-continuous repo unaffected', () => {
     } as unknown as AgentRouterConfig;
 
     const runnerNC = createContinuousRunner({
-      config: configNC,
+      getConfig: () => configNC,
       sessionMgr: mgrNC,
       github,
       log,
@@ -543,7 +543,7 @@ describe('T2-CONT-7: ls includes continuous run state', () => {
 
     try {
       // Start continuous run — this creates S1
-      await runner.startRun(cronEntry, REPO_CONFIG);
+      await runner.startRun(cronEntry, REPO_CONFIG, 'cron');
 
       // Query list_sessions
       const result = await cli.send<{
