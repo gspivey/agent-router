@@ -28,7 +28,32 @@ export type ContinuousRunStopReason =
   | 'queue_empty'
   | 'item_failed'
   | 'no_progress'
-  | 'roadmap_fetch_failed';
+  | 'roadmap_fetch_failed'
+  | 'repeated_failure';
+
+/** Backoff before retrying after a timed-out session: index = consecutive failures − 1. */
+export const RETRY_BACKOFF_MINUTES: readonly number[] = [5, 15, 45];
+
+/** Consecutive non-merged ends that stop a run with `repeated_failure`. */
+export const REPEATED_FAILURE_LIMIT = 3;
+
+/** Termination reasons that the runner retries instead of stopping on. */
+const RETRYABLE_TERMINATIONS: ReadonlySet<string> = new Set([
+  'timeout_inactivity',
+  'timeout_max_lifetime',
+]);
+
+/**
+ * Pure: delay before the retry that follows the given number of consecutive
+ * failures (1-based). Uses `schedule` (milliseconds per slot) when provided.
+ */
+export function retryDelayMs(
+  consecutiveFailures: number,
+  schedule: readonly number[] = RETRY_BACKOFF_MINUTES.map((m) => m * 60_000),
+): number {
+  const index = Math.min(Math.max(consecutiveFailures, 1), schedule.length) - 1;
+  return schedule[index] ?? 0;
+}
 
 /** Internal phase tracking for race-condition-safe stop handling. */
 export type ContinuousRunPhase =
@@ -46,7 +71,10 @@ export interface ContinuousRunState {
   stop_reason?: ContinuousRunStopReason;
   /** Set by requestStop; checked throughout _continueRun. */
   stopRequested: boolean;
+  /** Merged sessions only. */
   items_completed: number;
+  /** Non-merged ends since the last merge; reset on `merged`. */
+  consecutive_failures: number;
   current_session_id: string | null;
   /** Number of unchecked items when current session started, for no-progress detection. */
   unchecked_count_at_spawn: number;
@@ -89,10 +117,16 @@ export interface ContinuousRunnerDeps {
   sessionMgr: SessionManager;
   github: GitHubClient;
   log: Logger;
+  /** Called when a run stops with `repeated_failure`. Later stop-notification items reuse it. */
+  notify?: (repo: string, stopReason: ContinuousRunStopReason, lastSessionId: string) => void;
+  /** Retry backoff in milliseconds per slot; defaults to RETRY_BACKOFF_MINUTES. Tests shorten it. */
+  retryBackoffMs?: readonly number[];
 }
 
 export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRunner {
   const { config, sessionMgr, github, log } = deps;
+  const notify = deps.notify;
+  const retryBackoffMs = deps.retryBackoffMs ?? RETRY_BACKOFF_MINUTES.map((m) => m * 60_000);
 
   const runs = new Map<string, ContinuousRunState>();
   const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -113,7 +147,8 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
     const logFn =
       stopReason === 'item_failed' ||
       stopReason === 'no_progress' ||
-      stopReason === 'roadmap_fetch_failed'
+      stopReason === 'roadmap_fetch_failed' ||
+      stopReason === 'repeated_failure'
         ? log.warn.bind(log)
         : log.info.bind(log);
 
@@ -124,7 +159,16 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
     });
   }
 
-  async function _continueRun(repo: string): Promise<void> {
+  /** Queues _continueRun after delayMs. The timer is cleared by requestStop in the pending phase. */
+  function _scheduleContinuation(repo: string, state: ContinuousRunState, delayMs: number, retry: boolean): void {
+    state.phase = 'pending';
+    const timer = setTimeout(() => {
+      void _continueRun(repo, { retry });
+    }, delayMs);
+    pendingTimers.set(repo, timer);
+  }
+
+  async function _continueRun(repo: string, opts: { retry?: boolean } = {}): Promise<void> {
     pendingTimers.delete(repo);
 
     const state = runs.get(repo);
@@ -189,8 +233,9 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       const uncheckedCount = tasks.filter((t) => !t.checked).length;
 
       // No-progress check: if unchecked count hasn't decreased, the session
-      // didn't tick its ROADMAP item
-      if (uncheckedCount >= state.unchecked_count_at_spawn) {
+      // didn't tick its ROADMAP item. Retries skip it: the timed-out session never
+      // got to tick its item, so the count is expected to be unchanged.
+      if (opts.retry !== true && uncheckedCount >= state.unchecked_count_at_spawn) {
         log.warn('Continuous runner: no progress detected (ROADMAP item not ticked)', {
           repo,
           unchecked_count_at_spawn: state.unchecked_count_at_spawn,
@@ -325,6 +370,7 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
         phase: 'spawning',
         stopRequested: false,
         items_completed: 0,
+        consecutive_failures: 0,
         current_session_id: null,
         unchecked_count_at_spawn: initialUncheckedCount,
         started_at: Math.floor(Date.now() / 1000),
@@ -364,27 +410,52 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       // Only handle notifications for the current session of this run
       if (state.current_session_id !== sessionId) return;
 
-      // Increment items_completed on every end-notification (before deciding to continue)
-      state.items_completed++;
       state.current_session_id = null;
 
       if (reason === 'merged') {
+        state.items_completed++;
+        state.consecutive_failures = 0;
+
         // Check stop conditions before scheduling continuation
         if (state.stopRequested || shuttingDown) {
           _stopRun(repo, 'operator_request');
           return;
         }
 
-        // Schedule continuation via setTimeout(0) — ensures session is fully gone from registry first
-        state.phase = 'pending';
-        const timer = setTimeout(() => {
-          void _continueRun(repo);
-        }, 0);
-        pendingTimers.set(repo, timer);
-      } else {
-        // Non-merged termination — stop the chain
-        _stopRun(repo, 'item_failed');
+        // Continuation via setTimeout(0) — ensures session is fully gone from registry first
+        _scheduleContinuation(repo, state, 0, false);
+        return;
       }
+
+      // Non-merged, non-timeout termination — stop the chain
+      if (!RETRYABLE_TERMINATIONS.has(reason)) {
+        _stopRun(repo, 'item_failed');
+        return;
+      }
+
+      // Timed-out session: retry on the same item after backoff, unless it is the
+      // REPEATED_FAILURE_LIMIT-th consecutive failure
+      state.consecutive_failures++;
+      if (state.consecutive_failures >= REPEATED_FAILURE_LIMIT) {
+        _stopRun(repo, 'repeated_failure');
+        notify?.(repo, 'repeated_failure', sessionId);
+        return;
+      }
+
+      if (state.stopRequested || shuttingDown) {
+        _stopRun(repo, 'operator_request');
+        return;
+      }
+
+      const delayMs = retryDelayMs(state.consecutive_failures, retryBackoffMs);
+      log.warn('Continuous runner: retry scheduled', {
+        repo,
+        session_id: sessionId,
+        termination_reason: reason,
+        consecutive_failures: state.consecutive_failures,
+        delay_minutes: delayMs / 60_000,
+      });
+      _scheduleContinuation(repo, state, delayMs, true);
     },
 
     requestStop(repo: string): void {
