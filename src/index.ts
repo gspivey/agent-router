@@ -314,7 +314,7 @@ async function handleCronFire(
   if (repoConfig?.continuous === true) {
     // Delegate session creation to the continuous runner
     try {
-      await continuousRunner.startRun(cronEntry, repoConfig);
+      await continuousRunner.startRun(cronEntry, repoConfig, 'cron');
       db.setLastFiredAt(cronEntry.name, Math.floor(Date.now() / 1000));
       cronLog.info('Continuous run initiated', { cronName: cronEntry.name, repo: cronEntry.repo });
     } catch (err: unknown) {
@@ -880,7 +880,8 @@ async function main(): Promise<void> {
 
   // Create the continuous runner now that sessionMgr exists
   continuousRunner = createContinuousRunner({
-    config,
+    // Read at call time so hot-reloaded repo config (P2.67b) reaches the runner.
+    getConfig: () => configHolder.current,
     sessionMgr,
     github,
     log,
@@ -1022,6 +1023,7 @@ async function main(): Promise<void> {
     tokenStore: credentialTokenStore,
     agentRunsDir: config.reaper.agentRunsDir,
     continuousRunner,
+    getConfig: () => configHolder.current,
   });
   await cliServer.start();
   log.info('CLI IPC server listening', { socketPath });

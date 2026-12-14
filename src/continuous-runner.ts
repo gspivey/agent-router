@@ -31,6 +31,14 @@ export type ContinuousRunStopReason =
   | 'roadmap_fetch_failed'
   | 'repeated_failure';
 
+/** What started a run: a scheduled cron fire, or a manual `start-continuous` kick. */
+export type RunOrigin = 'cron' | 'cli';
+
+/**
+ * Trigger logged per session spawn. `retry` marks a backoff spawn; it is never the run's origin.
+ */
+export type RunTrigger = RunOrigin | 'retry';
+
 /** Backoff before retrying after a timed-out session: index = consecutive failures − 1. */
 export const RETRY_BACKOFF_MINUTES: readonly number[] = [5, 15, 45];
 
@@ -68,6 +76,8 @@ export interface ContinuousRunState {
   promptFile: string;
   status: 'running' | 'stopped';
   phase: ContinuousRunPhase;
+  /** What started the run (cron fire or CLI kick). Constant for the run's lifetime. */
+  trigger: RunOrigin;
   stop_reason?: ContinuousRunStopReason;
   /** Set by requestStop; checked throughout _continueRun. */
   stopRequested: boolean;
@@ -86,6 +96,7 @@ export interface ContinuousRunState {
 export interface ContinuousRunDTO {
   repo: string;
   status: 'running' | 'stopped';
+  trigger: RunOrigin;
   stop_reason?: ContinuousRunStopReason;
   items_completed: number;
   current_session_id: string | null;
@@ -95,7 +106,7 @@ export interface ContinuousRunDTO {
 
 export interface ContinuousRunner {
   /** Called by cron handler to initiate a new run. Async to handle createSession failures. */
-  startRun(cronEntry: CronConfig, repoConfig: RepoConfig): Promise<void>;
+  startRun(cronEntry: CronConfig, repoConfig: RepoConfig, trigger: RunOrigin): Promise<void>;
   /** Called by session-mgr when a session leaves the registry. */
   notifySessionEnded(sessionId: string, repo: string | undefined, reason: string): void;
   /** Request a graceful stop after the current item. */
@@ -113,7 +124,8 @@ export interface ContinuousRunner {
 // ---------------------------------------------------------------------------
 
 export interface ContinuousRunnerDeps {
-  config: AgentRouterConfig;
+  /** Read at call time so hot-reloaded repo config (ROADMAP path, base branch) applies. */
+  getConfig: () => AgentRouterConfig;
   sessionMgr: SessionManager;
   github: GitHubClient;
   log: Logger;
@@ -124,7 +136,7 @@ export interface ContinuousRunnerDeps {
 }
 
 export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRunner {
-  const { config, sessionMgr, github, log } = deps;
+  const { getConfig, sessionMgr, github, log } = deps;
   const notify = deps.notify;
   const retryBackoffMs = deps.retryBackoffMs ?? RETRY_BACKOFF_MINUTES.map((m) => m * 60_000);
 
@@ -191,8 +203,8 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
     inFlightContinuations.set(repo, inFlightPromise);
 
     try {
-      // Find the repo config for this run
-      const repoConfig = config.repos.find((r) => `${r.owner}/${r.name}` === repo);
+      // Find the repo config for this run (current config, so hot reloads apply)
+      const repoConfig = getConfig().repos.find((r) => `${r.owner}/${r.name}` === repo);
       if (repoConfig === undefined) {
         log.error('Continuous runner: repo config not found', { repo });
         _stopRun(repo, 'item_failed');
@@ -283,7 +295,8 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
         return;
       }
 
-      // Spawn the next session
+      // Spawn the next session. A backoff retry logs `retry`; otherwise the run's origin.
+      const spawnTrigger: RunTrigger = opts.retry === true ? 'retry' : state.trigger;
       try {
         const handle = await sessionMgr.createSession(
           composeCronPrompt(promptContent, repo),
@@ -297,6 +310,7 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
           items_completed_before_this_item: state.items_completed,
           next_task: nextTask.text,
           session_id: handle.sessionId,
+          trigger: spawnTrigger,
         });
       } catch (err: unknown) {
         log.error('Continuous runner: failed to create next session', {
@@ -316,7 +330,7 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
   // ---------------------------------------------------------------------------
 
   const runner: ContinuousRunner = {
-    async startRun(cronEntry: CronConfig, repoConfig: RepoConfig): Promise<void> {
+    async startRun(cronEntry: CronConfig, repoConfig: RepoConfig, trigger: RunOrigin): Promise<void> {
       const repo = `${repoConfig.owner}/${repoConfig.name}`;
       const existingRun = runs.get(repo);
 
@@ -368,6 +382,7 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
         promptFile: cronEntry.promptFile,
         status: 'running',
         phase: 'spawning',
+        trigger,
         stopRequested: false,
         items_completed: 0,
         consecutive_failures: 0,
@@ -391,6 +406,7 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
           items_completed_before_this_item: 0,
           cronName: cronEntry.name,
           session_id: handle.sessionId,
+          trigger,
         });
       } catch (err: unknown) {
         log.error('Continuous runner: failed to create initial session', {
@@ -491,6 +507,7 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
         const dto: ContinuousRunDTO = {
           repo: state.repo,
           status: state.status,
+          trigger: state.trigger,
           items_completed: state.items_completed,
           current_session_id: state.current_session_id,
           started_at: state.started_at,

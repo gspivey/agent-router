@@ -126,13 +126,13 @@ describe('startRun', () => {
   it('creates a session and transitions to session_active phase', async () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
     });
     const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
 
     expect(mgr.createSessionCalls).toHaveLength(1);
     const state = runner.getRunState('myorg/myrepo');
@@ -146,14 +146,14 @@ describe('startRun', () => {
   it('skips a second startRun for the same repo when already running', async () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
     });
     const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
 
     // Second startRun should be skipped
     expect(mgr.createSessionCalls).toHaveLength(1);
@@ -164,7 +164,7 @@ describe('startRun', () => {
     vi.spyOn(mgr, 'createSession').mockRejectedValue(new Error('spawn failed'));
 
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
@@ -172,7 +172,7 @@ describe('startRun', () => {
 
     const entry = { ...CRON_ENTRY, promptFile };
     await expect(
-      runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' })
+      runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron')
     ).rejects.toThrow('spawn failed');
 
     const state = runner.getRunState('myorg/myrepo');
@@ -197,13 +197,13 @@ describe('notifySessionEnded', () => {
       return '- [x] Task A\n- [ ] Task B\n'; // continuation: 1 unchecked (decreased!)
     });
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
     });
     const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
 
     // Notify that sess-1 ended with merged
     runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'merged');
@@ -223,14 +223,14 @@ describe('notifySessionEnded', () => {
     const mgr = makeSessionMgr();
     const notify = vi.fn();
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
       notify,
     });
     const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
 
     runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'terminated_cli');
 
@@ -244,13 +244,13 @@ describe('notifySessionEnded', () => {
   it('does not count a non-merged termination as a completed item', async () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
     });
     const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
 
     runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'failed');
     const state = runner.getRunState('myorg/myrepo');
@@ -260,7 +260,7 @@ describe('notifySessionEnded', () => {
   it('is a no-op for an unknown repo', async () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
@@ -273,13 +273,13 @@ describe('notifySessionEnded', () => {
   it('is a no-op for a session_id not matching current_session_id', async () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
     });
     const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
 
     // Notify with a stale/different session ID
     runner.notifySessionEnded('stale-sess', 'myorg/myrepo', 'merged');
@@ -293,13 +293,13 @@ describe('notifySessionEnded', () => {
   it('stops with operator_request when stopRequested is set before merged notification', async () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
     });
     const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
 
     runner.requestStop('myorg/myrepo');
     runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'merged');
@@ -318,13 +318,13 @@ describe('requestStop', () => {
   it('sets stopRequested flag for a running run', async () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
     });
     const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
     runner.requestStop('myorg/myrepo');
 
     const state = runner.getRunState('myorg/myrepo');
@@ -336,13 +336,13 @@ describe('requestStop', () => {
     // Return a ROADMAP with one item ticked after start so continuation can proceed
     const github = makeGitHub('- [x] Task A\n- [ ] Task B\n');
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
     });
     const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
 
     // Trigger merged → pending phase (timer is queued but not yet fired)
     runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'merged');
@@ -363,7 +363,7 @@ describe('requestStop', () => {
 
   it('throws for unknown repo', () => {
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: makeSessionMgr() as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
@@ -374,13 +374,13 @@ describe('requestStop', () => {
   it('throws when run is already stopped', async () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
     });
     const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
 
     // Stop the run by having the session fail
     runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'failed');
@@ -411,13 +411,13 @@ describe('_continueRun internal stop conditions', () => {
     });
 
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
     });
     const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
 
     runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'merged');
     await vi.runAllTimersAsync();
@@ -440,13 +440,13 @@ describe('_continueRun internal stop conditions', () => {
     });
 
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
     });
     const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
 
     runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'merged');
     await vi.runAllTimersAsync();
@@ -467,13 +467,13 @@ describe('_continueRun internal stop conditions', () => {
     });
 
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
     });
     const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
 
     runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'merged');
     await vi.runAllTimersAsync();
@@ -490,13 +490,13 @@ describe('_continueRun internal stop conditions', () => {
     vi.spyOn(github, 'getFileContents').mockResolvedValue('- [ ] Task A\n- [ ] Task B\n');
 
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
     });
     const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
 
     runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'merged');
     await vi.runAllTimersAsync();
@@ -517,13 +517,13 @@ describe('_continueRun internal stop conditions', () => {
     });
 
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
     });
     const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
 
     // Request stop while session is active (phase = session_active)
     runner.requestStop('myorg/myrepo');
@@ -551,13 +551,13 @@ describe('listRuns', () => {
   it('returns all runs mapped to DTO (no internal fields)', async () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
     });
     const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
 
     const runs = runner.listRuns();
     expect(runs).toHaveLength(1);
@@ -581,13 +581,13 @@ describe('listRuns', () => {
   it('returns stopped run with stop_reason and stopped_at', async () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
     });
     const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
 
     runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'failed');
 
@@ -608,13 +608,13 @@ describe('shutdown', () => {
     const mgr = makeSessionMgr();
     const github = makeGitHub('- [x] Task A\n- [ ] Task B\n');
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
     });
     const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
 
     // Trigger pending phase
     runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'merged');
@@ -641,7 +641,7 @@ describe('shutdown', () => {
     );
 
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
@@ -650,7 +650,7 @@ describe('shutdown', () => {
 
     // startRun calls getFileContents too — resolve that immediately
     let initialResolved = false;
-    const startPromise = runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    const startPromise = runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
     if (resolveFetch) {
       resolveFetch('- [ ] Task A\n');
       initialResolved = true;
@@ -704,14 +704,14 @@ describe('timeout retry', () => {
   async function startedRunner(opts: { notify?: ReturnType<typeof vi.fn>; github?: GitHubClient } = {}) {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
-      config: makeConfig(),
+      getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github: opts.github ?? makeGitHub(),
       log: makeLogger(),
       ...(opts.notify !== undefined ? { notify: opts.notify } : {}),
     });
     const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
     return { mgr, runner };
   }
 
@@ -803,5 +803,64 @@ describe('timeout retry', () => {
 
     await vi.advanceTimersByTimeAsync(60 * MIN);
     expect(mgr.createSessionCalls).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// P2.67b: current config and run trigger
+// ---------------------------------------------------------------------------
+
+describe('P2.67b: run trigger and current config', () => {
+  const REPO_CFG = { owner: 'myorg', name: 'myrepo', baseBranch: 'development' };
+
+  it('records the start trigger on the run DTO and in the run-started log', async () => {
+    const log = makeLogger();
+    const runner = createContinuousRunner({
+      getConfig: () => makeConfig(),
+      sessionMgr: makeSessionMgr() as unknown as SessionManager,
+      github: makeGitHub(),
+      log,
+    });
+    await runner.startRun({ ...CRON_ENTRY, promptFile }, REPO_CFG, 'cli');
+
+    expect(runner.listRuns()[0]!.trigger).toBe('cli');
+    expect(log.info).toHaveBeenCalledWith('Continuous run started', expect.objectContaining({ trigger: 'cli' }));
+  });
+
+  it('logs retry on a backoff spawn while the run keeps its cron origin', async () => {
+    const log = makeLogger();
+    const mgr = makeSessionMgr();
+    const runner = createContinuousRunner({
+      getConfig: () => makeConfig(),
+      sessionMgr: mgr as unknown as SessionManager,
+      github: makeGitHub(),
+      log,
+    });
+    await runner.startRun({ ...CRON_ENTRY, promptFile }, REPO_CFG, 'cron');
+
+    runner.notifySessionEnded('sess-1', REPO_KEY, 'timeout_inactivity');
+    await vi.advanceTimersByTimeAsync(5 * MIN);
+
+    expect(mgr.createSessionCalls).toHaveLength(2);
+    expect(log.info).toHaveBeenCalledWith('Continuous runner: next session started', expect.objectContaining({ trigger: 'retry' }));
+    expect(runner.listRuns()[0]!.trigger).toBe('cron');
+  });
+
+  it('reads the repo config at call time so a hot reload reaches the next spawn', async () => {
+    let current = makeConfig();
+    const github = makeGitHub('- [ ] Task A\n- [ ] Task B\n');
+    const runner = createContinuousRunner({
+      getConfig: () => current,
+      sessionMgr: makeSessionMgr() as unknown as SessionManager,
+      github,
+      log: makeLogger(),
+    });
+    await runner.startRun({ ...CRON_ENTRY, promptFile }, REPO_CFG, 'cron');
+
+    current = makeConfig({ baseBranch: 'main', roadmapPath: 'docs/ROADMAP.md' });
+    runner.notifySessionEnded('sess-1', REPO_KEY, 'merged');
+    await vi.runAllTimersAsync();
+
+    expect(github.getFileContents).toHaveBeenCalledWith('myorg', 'myrepo', 'docs/ROADMAP.md', 'main');
   });
 });

@@ -33,26 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 151b. getConfig for hot-reload, trigger dispatch on startRun, start-continuous CLI
-
-Depends on: 151a.
-
-Pass the runner `getConfig: () => configHolder.current` instead of the startup `config`
-(`src/index.ts:865`) so hot-reloaded repo config applies. Add `trigger: 'cron' | 'cli' | 'retry'`
-to `startRun`, to the `Continuous run started` and `next session started` log lines and to the run
-DTO. Cron fires pass `cron`, the 151a backoff spawns
-pass `retry`, and this item adds the `agent-router start-continuous --repo <owner/repo>`
-subcommand (mirror of `stop-continuous`) that starts a stopped run with `trigger: 'cli'`.
-The IPC op in `cli-server.ts` finds the repo's cron entry, refuses when the repo is not
-`continuous: true` or a run is already running, and calls `startRun(..., 'cli')`.
-
-- Spec: `BACKLOG.md § P2.67b`
-- Depends on: 151a
-
-- [ ] Complete · PR: —
-
----
-
 ### 152. Structured `blocked` session outcome (wire `report_outcome` for sessions)
 
 `report_outcome` is advertised by `src/mcp-server.ts:164`, but `src/agent-server.ts:781` answers
@@ -225,6 +205,26 @@ Depends on 151, 155, 157, 158, 159. Pure helpers `loadPacingState(filePath)` and
 ---
 
 ## Completed
+
+### 151b. getConfig for hot-reload, trigger dispatch on startRun, start-continuous CLI
+
+Depends on: 151a.
+
+Pass the runner `getConfig: () => configHolder.current` instead of the startup `config`
+(`src/index.ts:865`) so hot-reloaded repo config applies. Add `trigger: 'cron' | 'cli' | 'retry'`
+to `startRun`, to the `Continuous run started` and `next session started` log lines and to the run
+DTO. Cron fires pass `cron`, the 151a backoff spawns
+pass `retry`, and this item adds the `agent-router start-continuous --repo <owner/repo>`
+subcommand (mirror of `stop-continuous`) that starts a stopped run with `trigger: 'cli'`.
+The IPC op in `cli-server.ts` finds the repo's cron entry, refuses when the repo is not
+`continuous: true` or a run is already running, and calls `startRun(..., 'cli')`.
+
+- Spec: `BACKLOG.md § P2.67b`
+- Depends on: 151a
+
+- [x] Complete · PR: #230
+
+---
 
 ### 151a. Cron guard re-fire after timeout, runner retry with backoff, notify dependency
 
