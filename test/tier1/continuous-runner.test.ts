@@ -9,7 +9,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createContinuousRunner } from '../../src/continuous-runner.js';
+import { createContinuousRunner, retryDelayMs } from '../../src/continuous-runner.js';
 import type { ContinuousRunner } from '../../src/continuous-runner.js';
 import type { SessionManager } from '../../src/session-mgr.js';
 import type { GitHubClient } from '../../src/github.js';
@@ -219,26 +219,29 @@ describe('notifySessionEnded', () => {
     expect(mgr.createSessionCalls).toHaveLength(2);
   });
 
-  it('stops with item_failed on non-merged termination', async () => {
+  it('stops with item_failed on a non-timeout, non-merged termination', async () => {
     const mgr = makeSessionMgr();
+    const notify = vi.fn();
     const runner = createContinuousRunner({
       config: makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
+      notify,
     });
     const entry = { ...CRON_ENTRY, promptFile };
     await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
 
-    runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'timeout_inactivity');
+    runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'terminated_cli');
 
     const state = runner.getRunState('myorg/myrepo');
     expect(state!.status).toBe('stopped');
     expect(state!.stop_reason).toBe('item_failed');
-    expect(state!.items_completed).toBe(1);
+    expect(state!.items_completed).toBe(0);
+    expect(notify).not.toHaveBeenCalled();
   });
 
-  it('still increments items_completed on non-merged termination', async () => {
+  it('does not count a non-merged termination as a completed item', async () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
       config: makeConfig(),
@@ -251,7 +254,7 @@ describe('notifySessionEnded', () => {
 
     runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'failed');
     const state = runner.getRunState('myorg/myrepo');
-    expect(state!.items_completed).toBe(1);
+    expect(state!.items_completed).toBe(0);
   });
 
   it('is a no-op for an unknown repo', async () => {
@@ -670,5 +673,135 @@ describe('shutdown', () => {
     resolveFetch('- [x] Task A\n- [ ] Task B\n');
     await shutdownPromise;
     expect(shutdownDone).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Timeout retry with backoff (P2.67a)
+// ---------------------------------------------------------------------------
+
+const MIN = 60_000;
+const REPO_KEY = 'myorg/myrepo';
+
+describe('retryDelayMs', () => {
+  it('maps consecutive failures to the 5/15/45 minute backoff schedule', () => {
+    expect(retryDelayMs(1)).toBe(5 * MIN);
+    expect(retryDelayMs(2)).toBe(15 * MIN);
+    expect(retryDelayMs(3)).toBe(45 * MIN);
+  });
+
+  it('clamps to the last slot beyond the schedule and to the first slot below it', () => {
+    expect(retryDelayMs(4)).toBe(45 * MIN);
+    expect(retryDelayMs(0)).toBe(5 * MIN);
+  });
+
+  it('uses a caller-supplied schedule', () => {
+    expect(retryDelayMs(2, [10, 20])).toBe(20);
+  });
+});
+
+describe('timeout retry', () => {
+  async function startedRunner(opts: { notify?: ReturnType<typeof vi.fn>; github?: GitHubClient } = {}) {
+    const mgr = makeSessionMgr();
+    const runner = createContinuousRunner({
+      config: makeConfig(),
+      sessionMgr: mgr as unknown as SessionManager,
+      github: opts.github ?? makeGitHub(),
+      log: makeLogger(),
+      ...(opts.notify !== undefined ? { notify: opts.notify } : {}),
+    });
+    const entry = { ...CRON_ENTRY, promptFile };
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' });
+    return { mgr, runner };
+  }
+
+  it('schedules a retry on the same item after the first 5-minute slot', async () => {
+    const { mgr, runner } = await startedRunner();
+
+    runner.notifySessionEnded('sess-1', REPO_KEY, 'timeout_inactivity');
+
+    const pending = runner.getRunState(REPO_KEY);
+    expect(pending!.status).toBe('running');
+    expect(pending!.phase).toBe('pending');
+    expect(pending!.consecutive_failures).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(5 * MIN - 1);
+    expect(mgr.createSessionCalls).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mgr.createSessionCalls).toHaveLength(2);
+    expect(runner.getRunState(REPO_KEY)!.current_session_id).toBe('sess-2');
+  });
+
+  it('retries past the ROADMAP no-progress check (the timed-out session never ticked its item)', async () => {
+    // Unchecked count is unchanged across the timeout; a non-retry continuation would stop with no_progress.
+    const { mgr, runner } = await startedRunner();
+
+    runner.notifySessionEnded('sess-1', REPO_KEY, 'timeout_max_lifetime');
+    await vi.advanceTimersByTimeAsync(5 * MIN);
+
+    const state = runner.getRunState(REPO_KEY);
+    expect(state!.status).toBe('running');
+    expect(state!.stop_reason).toBeUndefined();
+    expect(mgr.createSessionCalls).toHaveLength(2);
+  });
+
+  it('resets consecutive_failures on merge and does not count items_completed on retries', async () => {
+    const { runner } = await startedRunner();
+
+    runner.notifySessionEnded('sess-1', REPO_KEY, 'timeout_inactivity');
+    await vi.advanceTimersByTimeAsync(5 * MIN);
+    expect(runner.getRunState(REPO_KEY)!.items_completed).toBe(0);
+
+    runner.notifySessionEnded('sess-2', REPO_KEY, 'merged');
+    const state = runner.getRunState(REPO_KEY);
+    expect(state!.consecutive_failures).toBe(0);
+    expect(state!.items_completed).toBe(1);
+  });
+
+  it('stops with repeated_failure on the third consecutive timeout and notifies once', async () => {
+    const notify = vi.fn();
+    const { mgr, runner } = await startedRunner({ notify });
+
+    runner.notifySessionEnded('sess-1', REPO_KEY, 'timeout_inactivity');
+    await vi.advanceTimersByTimeAsync(5 * MIN);
+    runner.notifySessionEnded('sess-2', REPO_KEY, 'timeout_inactivity');
+    await vi.advanceTimersByTimeAsync(15 * MIN);
+    expect(mgr.createSessionCalls).toHaveLength(3);
+
+    runner.notifySessionEnded('sess-3', REPO_KEY, 'timeout_inactivity');
+
+    const state = runner.getRunState(REPO_KEY);
+    expect(state!.status).toBe('stopped');
+    expect(state!.stop_reason).toBe('repeated_failure');
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(REPO_KEY, 'repeated_failure', 'sess-3');
+
+    await vi.advanceTimersByTimeAsync(60 * MIN);
+    expect(mgr.createSessionCalls).toHaveLength(3);
+  });
+
+  it('does not call notify for an item_failed stop', async () => {
+    const notify = vi.fn();
+    const { runner } = await startedRunner({ notify });
+
+    runner.notifySessionEnded('sess-1', REPO_KEY, 'terminated_cli');
+
+    expect(runner.getRunState(REPO_KEY)!.stop_reason).toBe('item_failed');
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('stops with operator_request when a stop is requested during the backoff wait', async () => {
+    const { mgr, runner } = await startedRunner();
+
+    runner.notifySessionEnded('sess-1', REPO_KEY, 'timeout_inactivity');
+    runner.requestStop(REPO_KEY);
+
+    const state = runner.getRunState(REPO_KEY);
+    expect(state!.status).toBe('stopped');
+    expect(state!.stop_reason).toBe('operator_request');
+
+    await vi.advanceTimersByTimeAsync(60 * MIN);
+    expect(mgr.createSessionCalls).toHaveLength(1);
   });
 });

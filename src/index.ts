@@ -44,7 +44,7 @@ import { createPendingWakeSweeper } from './pending-wake-sweeper.js';
 import type { PendingWakeSweeper } from './pending-wake-sweeper.js';
 import { createCheckWatchdog } from './check-watchdog.js';
 import type { CheckWatchdog } from './check-watchdog.js';
-import { shouldNotify, sendSessionEndNotification } from './notify.js';
+import { shouldNotify, sendSessionEndNotification, sendRunStoppedNotification } from './notify.js';
 import { startTokenExpiryChecker, computeDaysRemaining, daysToSeverity } from './token-expiry.js';
 import { createWorktreeManager, canonicalClonePath } from './worktree-manager.js';
 import { checkTokenFilePermissions, checkIptablesRules, checkAgentWorkerUser } from './isolation-startup.js';
@@ -249,7 +249,7 @@ function setupCronJobs(deps: {
   return tasks;
 }
 
-import { canCronRefire } from './cron-guard.js';
+import { canCronRefire, isRepeatedFailure } from './cron-guard.js';
 
 import { reconcileCronJobs } from './cron-reconcile.js';
 
@@ -270,16 +270,26 @@ async function handleCronFire(
     return;
   }
 
-  // Check that the last terminal session ended cleanly — require manual re-trigger otherwise
-  const lastTerminal = sessionFiles
+  // Check the repo's recent terminal sessions (newest first). A timed-out session
+  // may re-fire; repeated failures require manual re-trigger.
+  const recentTerminal = sessionFiles
     .listSessions()
-    .find((s) => s.repo === cronEntry.repo && s.status !== 'active');
-  if (!canCronRefire(lastTerminal)) {
-    cronLog.warn('Last session did not end cleanly, skipping cron trigger — manual re-trigger required', {
-      last_session_id: lastTerminal!.session_id,
-      last_status: lastTerminal!.status,
-      last_termination_reason: lastTerminal!.termination_reason ?? null,
-    });
+    .filter((s) => s.repo === cronEntry.repo && s.status !== 'active')
+    .sort((a, b) => (b.completed_at ?? b.created_at) - (a.completed_at ?? a.created_at));
+  if (!canCronRefire(recentTerminal)) {
+    const last = recentTerminal[0];
+    const repeated = isRepeatedFailure(recentTerminal);
+    cronLog.warn(
+      repeated
+        ? 'Repeated session failures, skipping cron trigger — manual re-trigger required'
+        : 'Last session did not end cleanly, skipping cron trigger — manual re-trigger required',
+      {
+        reason: repeated ? 'repeated_failure' : 'last_session_not_clean',
+        last_session_id: last?.session_id ?? null,
+        last_status: last?.status ?? null,
+        last_termination_reason: last?.termination_reason ?? null,
+      },
+    );
     return;
   }
 
@@ -874,6 +884,12 @@ async function main(): Promise<void> {
     sessionMgr,
     github,
     log,
+    // Read at call time so hot-reloaded notifyOnSessionEnd applies. Not filtered by shouldNotify.
+    notify: (repo, stopReason, lastSessionId) => {
+      const notifyConfig = configHolder.current.notifyOnSessionEnd;
+      if (notifyConfig === undefined) return;
+      void sendRunStoppedNotification({ config: notifyConfig, repo, stopReason, lastSessionId, log });
+    },
   });
   log.info('Continuous runner initialized');
 

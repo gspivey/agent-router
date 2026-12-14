@@ -33,33 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 151a. Cron guard re-fire after timeout, runner retry with backoff, notify dependency
-
-`canCronRefire` (`src/cron-guard.ts:8-11`) blocks every later cron fire once the repo's last
-terminal session is `failed`, and `notifySessionEnded` (`src/continuous-runner.ts:386`) stops the
-chain with `item_failed` on any non-merged end. On 2026-12-11 this skipped 60 consecutive
-`edit-director-scheduled` fires (~30 h) after one `timeout_inactivity`. Allow the guard to
-re-fire after a `failed` session ended by `timeout_inactivity` or `timeout_max_lifetime`, unless
-the last 3 terminal sessions for the repo all failed. Make the runner retry a timeout end on
-the same item after a backoff (5, 15, 45 min) and stop with a new `repeated_failure` reason (with
-a session-end notification) after 3 consecutive non-merged ends. The backoff
-retry calls `_continueRun(repo, { retry: true })`; the `retry: true` flag
-skips the `no_progress` check (the timed-out session did not tick its item, so every retry would
-stop otherwise). Define the injected `notify: (repo, stopReason, lastSessionId) => void`
-dependency: it is called whenever `notifyOnSessionEnd` is set (a top-level config key at the
-router level, NOT per-repo; NOT filtered by `shouldNotify`). Later disk-hold and pacing items reuse it.
-`items_completed` increments only on `merged` (a later item adds `blocked`). Tier 1: guard cases;
-backoff schedule; `repeated_failure` after 3; retry path: timeout then retry spawns, no
-`no_progress` stop; `notify` def. Tier 2: a fake agent that idles past a 1-minute inactivity
-timeout is retried without CLI input.
-
-- Spec: `BACKLOG.md § P2.67a`
-- Depends on: none
-
-- [ ] Complete · PR: —
-
----
-
 ### 151b. getConfig for hot-reload, trigger dispatch on startRun, start-continuous CLI
 
 Depends on: 151a.
@@ -252,6 +225,33 @@ Depends on 151, 155, 157, 158, 159. Pure helpers `loadPacingState(filePath)` and
 ---
 
 ## Completed
+
+### 151a. Cron guard re-fire after timeout, runner retry with backoff, notify dependency
+
+`canCronRefire` (`src/cron-guard.ts:8-11`) blocks every later cron fire once the repo's last
+terminal session is `failed`, and `notifySessionEnded` (`src/continuous-runner.ts:386`) stops the
+chain with `item_failed` on any non-merged end. On 2026-12-11 this skipped 60 consecutive
+`edit-director-scheduled` fires (~30 h) after one `timeout_inactivity`. Allow the guard to
+re-fire after a `failed` session ended by `timeout_inactivity` or `timeout_max_lifetime`, unless
+the last 3 terminal sessions for the repo all failed. Make the runner retry a timeout end on
+the same item after a backoff (5, 15, 45 min) and stop with a new `repeated_failure` reason (with
+a session-end notification) after 3 consecutive non-merged ends. The backoff
+retry calls `_continueRun(repo, { retry: true })`; the `retry: true` flag
+skips the `no_progress` check (the timed-out session did not tick its item, so every retry would
+stop otherwise). Define the injected `notify: (repo, stopReason, lastSessionId) => void`
+dependency: it is called whenever `notifyOnSessionEnd` is set (a top-level config key at the
+router level, NOT per-repo; NOT filtered by `shouldNotify`). Later disk-hold and pacing items reuse it.
+`items_completed` increments only on `merged` (a later item adds `blocked`). Tier 1: guard cases;
+backoff schedule; `repeated_failure` after 3; retry path: timeout then retry spawns, no
+`no_progress` stop; `notify` def. Tier 2: a fake agent that idles past a 1-minute inactivity
+timeout is retried without CLI input.
+
+- Spec: `BACKLOG.md § P2.67a`
+- Depends on: none
+
+- [x] Complete · PR: #229
+
+---
 
 ### 150. Resume sessions after a daemon stop; document `OOMPolicy=continue`
 

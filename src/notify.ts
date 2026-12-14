@@ -79,3 +79,53 @@ export async function sendSessionEndNotification(deps: {
     });
   }
 }
+
+/** Payload for a continuous run that stopped with `repeated_failure`. */
+export interface RunStoppedPayload {
+  event: 'continuous_run_stopped';
+  repo: string;
+  stop_reason: string;
+  last_session_id: string;
+  stopped_at: number;
+}
+
+/**
+ * Sends a continuous-run stop notification. Not filtered by `events`: a run that
+ * stops on repeated failures always notifies when `notifyOnSessionEnd` is configured.
+ * Best-effort, same failure handling as sendSessionEndNotification.
+ */
+export async function sendRunStoppedNotification(deps: {
+  config: NotifyOnSessionEndConfig;
+  repo: string;
+  stopReason: string;
+  lastSessionId: string;
+  log: Logger;
+  now?: () => number;
+  fetch?: typeof globalThis.fetch;
+}): Promise<void> {
+  const { config, log } = deps;
+  const fetchFn = deps.fetch ?? globalThis.fetch;
+  const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
+  const payload: RunStoppedPayload = {
+    event: 'continuous_run_stopped',
+    repo: deps.repo,
+    stop_reason: deps.stopReason,
+    last_session_id: deps.lastSessionId,
+    stopped_at: now(),
+  };
+
+  try {
+    const response = await fetchFn(config.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) {
+      log.warn('Run-stopped notification failed', { repo: deps.repo, url: config.url, status: response.status });
+    }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    log.warn('Run-stopped notification error', { repo: deps.repo, url: config.url, error: msg });
+  }
+}

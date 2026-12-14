@@ -311,8 +311,8 @@ describe('T2-CONT-2: item failure stops chain', () => {
       const finalState = runner.getRunState(REPO);
       expect(finalState!.status).toBe('stopped');
       expect(finalState!.stop_reason).toBe('item_failed');
-      // Both sessions counted (S1 merged + S2 failed)
-      expect(finalState!.items_completed).toBe(2);
+      // Only merged sessions count as completed items (S1 merged; S2 failed)
+      expect(finalState!.items_completed).toBe(1);
 
       // No S3 should be created
       const sessions = sf.listSessions();

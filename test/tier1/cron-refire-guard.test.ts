@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { canCronRefire } from '../../src/cron-guard.js';
+import { canCronRefire, isRepeatedFailure } from '../../src/cron-guard.js';
 import type { SessionMeta } from '../../src/session-files.js';
 
 function makeMeta(overrides: Partial<SessionMeta>): SessionMeta {
@@ -15,28 +15,65 @@ function makeMeta(overrides: Partial<SessionMeta>): SessionMeta {
   };
 }
 
+function failed(reason: NonNullable<SessionMeta['termination_reason']>): SessionMeta {
+  return makeMeta({ status: 'failed', termination_reason: reason });
+}
+
 describe('canCronRefire', () => {
   it('allows re-fire when no previous sessions exist', () => {
-    expect(canCronRefire(undefined)).toBe(true);
+    expect(canCronRefire([])).toBe(true);
   });
 
   it('allows re-fire after a completed session', () => {
-    const last = makeMeta({ status: 'completed' });
-    expect(canCronRefire(last)).toBe(true);
+    expect(canCronRefire([makeMeta({ status: 'completed' })])).toBe(true);
   });
 
   it('allows re-fire after an abandoned session', () => {
-    const last = makeMeta({ status: 'abandoned' });
-    expect(canCronRefire(last)).toBe(true);
+    expect(canCronRefire([makeMeta({ status: 'abandoned' })])).toBe(true);
   });
 
-  it('blocks re-fire after a failed session', () => {
-    const last = makeMeta({ status: 'failed' });
-    expect(canCronRefire(last)).toBe(false);
+  it('allows re-fire after a failed/timeout_inactivity session', () => {
+    expect(canCronRefire([failed('timeout_inactivity')])).toBe(true);
   });
 
-  it('blocks re-fire while a session is active', () => {
-    const last = makeMeta({ status: 'active', completed_at: null });
-    expect(canCronRefire(last)).toBe(false);
+  it('allows re-fire after a failed/timeout_max_lifetime session', () => {
+    expect(canCronRefire([failed('timeout_max_lifetime')])).toBe(true);
+  });
+
+  it('blocks re-fire after a failed session with a non-timeout reason', () => {
+    expect(canCronRefire([failed('failed')])).toBe(false);
+  });
+
+  it('blocks re-fire after a failed session with no termination reason', () => {
+    expect(canCronRefire([makeMeta({ status: 'failed' })])).toBe(false);
+  });
+
+  it('blocks re-fire when the newest failed/timeout is preceded by two failures', () => {
+    expect(canCronRefire([failed('timeout_inactivity'), failed('failed'), failed('failed')])).toBe(false);
+  });
+
+  it('blocks re-fire when the newest three sessions are all failed, whatever the reasons', () => {
+    const recent = [failed('timeout_inactivity'), failed('timeout_inactivity'), failed('timeout_max_lifetime')];
+    expect(canCronRefire(recent)).toBe(false);
+  });
+
+  it('allows re-fire after a timeout when an older session in the window completed', () => {
+    const recent = [failed('timeout_inactivity'), makeMeta({ status: 'completed' }), failed('failed')];
+    expect(canCronRefire(recent)).toBe(true);
+  });
+});
+
+describe('isRepeatedFailure', () => {
+  it('is false with fewer than three terminal sessions', () => {
+    expect(isRepeatedFailure([failed('failed'), failed('failed')])).toBe(false);
+  });
+
+  it('is true when the newest three are all failed', () => {
+    expect(isRepeatedFailure([failed('failed'), failed('failed'), failed('failed')])).toBe(true);
+  });
+
+  it('ignores sessions older than the newest three', () => {
+    const recent = [makeMeta({ status: 'completed' }), failed('failed'), failed('failed'), failed('failed')];
+    expect(isRepeatedFailure(recent)).toBe(false);
   });
 });

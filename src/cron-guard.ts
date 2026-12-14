@@ -1,11 +1,42 @@
 import type { SessionMeta } from './session-files.js';
 
+/** Number of newest terminal sessions that must all be `failed` to block re-fire. */
+export const REPEATED_FAILURE_WINDOW = 3;
+
+/** Termination reasons that a cron re-fire may recover from. */
+const RECOVERABLE_TIMEOUTS: ReadonlySet<string> = new Set([
+  'timeout_inactivity',
+  'timeout_max_lifetime',
+]);
+
 /**
- * Pure guard: determines whether a cron job may re-fire given the last
- * terminal session for the same repo. `completed` and `abandoned` permit
- * re-fire; `failed` and `active` block it.
+ * True when the newest REPEATED_FAILURE_WINDOW terminal sessions are all `failed`.
+ * `recentTerminal` must be newest-first and must not contain `active` sessions.
  */
-export function canCronRefire(lastTerminal: SessionMeta | undefined): boolean {
-  if (lastTerminal === undefined) return true;
-  return lastTerminal.status === 'completed' || lastTerminal.status === 'abandoned';
+export function isRepeatedFailure(recentTerminal: readonly SessionMeta[]): boolean {
+  const newest = recentTerminal.slice(0, REPEATED_FAILURE_WINDOW);
+  return newest.length === REPEATED_FAILURE_WINDOW && newest.every((s) => s.status === 'failed');
+}
+
+/**
+ * Pure guard: may a cron job re-fire given the repo's terminal sessions?
+ *
+ * `recentTerminal` is newest-first. Allowed when there is no history, when the
+ * newest session is `completed` or `abandoned`, or when it is `failed` with a
+ * timeout reason — unless the newest three are all `failed`. `failed` with any
+ * other reason blocks, and so does `active` (callers normally filter it out first).
+ */
+export function canCronRefire(recentTerminal: readonly SessionMeta[]): boolean {
+  const last = recentTerminal[0];
+  if (last === undefined) return true;
+  if (isRepeatedFailure(recentTerminal)) return false;
+  switch (last.status) {
+    case 'completed':
+    case 'abandoned':
+      return true;
+    case 'failed':
+      return last.termination_reason !== undefined && RECOVERABLE_TIMEOUTS.has(last.termination_reason);
+    default:
+      return false;
+  }
 }
