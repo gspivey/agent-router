@@ -56,7 +56,7 @@ timeout is retried without CLI input.
 - Spec: `BACKLOG.md § P2.67a`
 - Depends on: none
 
-- [ ] Complete · PR: --
+- [ ] Complete · PR: —
 
 ---
 
@@ -76,7 +76,7 @@ The IPC op in `cli-server.ts` finds the repo's cron entry, refuses when the repo
 - Spec: `BACKLOG.md § P2.67b`
 - Depends on: 151a
 
-- [ ] Complete · PR: --
+- [ ] Complete · PR: —
 
 ---
 
