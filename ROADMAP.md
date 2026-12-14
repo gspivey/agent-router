@@ -33,30 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 149. Reaper uses only registered worktree paths (no name-guessing)
-
-`resolveWorktreePath` (`src/reaper.ts:283-287`) falls back to `discoverWorktree`, which parses
-run-directory names such as `20261105-022033-edit-director` as UTC (`Date.UTC`, line 81). When a
-prompt names the directory with local time, the parsed time is hours off and the reaper can
-match a live session's directory to a finished session and delete it mid-run. `backfill()`
-(lines 406-445) makes this worse: it writes the guessed path into `meta.worktree_path`, after
-which the reap path treats it as registered. Make `resolveWorktreePath` return `null` (skip)
-when `meta.worktree_path` is absent or empty, and change `backfill()` to log candidates
-without writing them to meta. Keep `discoverWorktree` and its tests for that audit log. Tier 1:
-a terminal session with no `worktree_path` is not reaped; `backfill()` leaves meta unchanged.
-Tier 2: a daemon with a finished session lacking `worktree_path` and a live session's run dir
-whose name matches the UTC-shifted time does not delete the live dir on a sweep. Sessions that
-never called `register_worktree` are now never reaped; that is accepted because 155's disk-hold
-and preflight act as the backstop (disk below threshold stops the continuous run, and an
-operator monitors). Paths that past `backfill()` runs already guessed and wrote into
-`meta.worktree_path` stay trusted after this fix — those are terminal sessions matched long ago,
-so the risk is small.
-
-- Spec: `BACKLOG.md § P2.65`
-- [ ] Complete · PR: —
-
----
-
 ### 150. Resume sessions after a daemon stop; document `OOMPolicy=continue`
 
 An OOM kill of any process in the daemon's cgroup (e.g. a Vitest worker in a session) makes
@@ -291,6 +267,30 @@ Depends on 151, 155, 157, 158, 159. Pure helpers `loadPacingState(filePath)` and
 ---
 
 ## Completed
+
+### 149. Reaper uses only registered worktree paths (no name-guessing)
+
+`resolveWorktreePath` (`src/reaper.ts:283-287`) falls back to `discoverWorktree`, which parses
+run-directory names such as `20261105-022033-edit-director` as UTC (`Date.UTC`, line 81). When a
+prompt names the directory with local time, the parsed time is hours off and the reaper can
+match a live session's directory to a finished session and delete it mid-run. `backfill()`
+(lines 406-445) makes this worse: it writes the guessed path into `meta.worktree_path`, after
+which the reap path treats it as registered. Make `resolveWorktreePath` return `null` (skip)
+when `meta.worktree_path` is absent or empty, and change `backfill()` to log candidates
+without writing them to meta. Keep `discoverWorktree` and its tests for that audit log. Tier 1:
+a terminal session with no `worktree_path` is not reaped; `backfill()` leaves meta unchanged.
+Tier 2: a daemon with a finished session lacking `worktree_path` and a live session's run dir
+whose name matches the UTC-shifted time does not delete the live dir on a sweep. Sessions that
+never called `register_worktree` are now never reaped; that is accepted because 155's disk-hold
+and preflight act as the backstop (disk below threshold stops the continuous run, and an
+operator monitors). Paths that past `backfill()` runs already guessed and wrote into
+`meta.worktree_path` stay trusted after this fix — those are terminal sessions matched long ago,
+so the risk is small.
+
+- Spec: `BACKLOG.md § P2.65`
+- [x] Complete · PR: #226
+
+---
 
 ### 148. Verifier calls `completeSession` on verified-merged open sessions
 

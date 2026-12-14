@@ -264,7 +264,7 @@ describe('session reaper integration', () => {
     expect(fs.existsSync(wtPath)).toBe(true);
   });
 
-  it('startup backfill discovers worktree paths (task 8.4)', async () => {
+  it('startup backfill logs candidate worktree paths without writing meta (P2.65)', async () => {
     // Create a terminal session without worktree_path
     sf.createSession('legacy-session', 'legacy prompt');
     const createdAt = Math.floor(Date.now() / 1000);
@@ -309,8 +309,58 @@ describe('session reaper integration', () => {
     });
     reaper.start(); // triggers backfill
 
-    // Read meta and verify worktree_path was discovered
+    // Backfill logs the candidate but never writes it into meta
     const meta = sf.readMeta('legacy-session');
-    expect(meta.worktree_path).toBe(wtPath);
+    expect(meta.worktree_path).toBeUndefined();
+    expect(fs.existsSync(wtPath)).toBe(true);
+  });
+
+  it('sweep does not delete a live run dir matched by a finished session lacking worktree_path (P2.65)', async () => {
+    // Finished session with no registered worktree
+    sf.createSession('finished-session', 'finished prompt');
+    const createdAt = Math.floor(Date.now() / 1000);
+    sf.updateMeta('finished-session', {
+      repo: 'org/myrepo',
+      status: 'completed',
+      completed_at: createdAt - 3600,
+      termination_reason: 'completed',
+      terminal_at: createdAt - 3600,
+    });
+    const paths = sf.getSessionPaths('finished-session');
+    const raw = JSON.parse(fs.readFileSync(paths.meta, 'utf-8'));
+    raw.created_at = createdAt - 7200;
+    fs.writeFileSync(paths.meta, JSON.stringify(raw, null, 2) + '\n');
+
+    // Live session whose registered run dir has the name the finished session's
+    // timestamp would produce (the name-guessing collision from the bug report)
+    sf.createSession('live-session', 'live prompt');
+    sf.updateMeta('live-session', { repo: 'org/myrepo', status: 'active' });
+    const d = new Date((createdAt - 7200) * 1000);
+    const pad = (n: number): string => n.toString().padStart(2, '0');
+    const stamp =
+      `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}` +
+      `-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}`;
+    const liveDir = path.join(agentRunsDir, `${stamp}-myrepo`);
+    fs.mkdirSync(liveDir);
+    sf.updateMeta('live-session', { worktree_path: liveDir });
+
+    mgr = createMgr();
+    reaper = createReaper({
+      config: {
+        enabled: true,
+        gracePeriodMinutes: 0,
+        retentionDays: 30,
+        agentRunsDir,
+        sweepIntervalMinutes: 9999,
+      },
+      sessionFiles: sf,
+      isActive: (id) => id === 'live-session',
+      log,
+    });
+    reaper.start(); // backfill, then sweep
+
+    expect(fs.existsSync(liveDir)).toBe(true);
+    expect(sf.readMeta('finished-session').worktree_path).toBeUndefined();
+    expect(sf.readMeta('finished-session').worktree_reaped_at).toBeUndefined();
   });
 });

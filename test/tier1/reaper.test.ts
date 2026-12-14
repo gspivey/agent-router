@@ -11,6 +11,7 @@ import {
   parseDirTimestamp,
   isStrictChild,
   discoverWorktree,
+  resolveWorktreePath,
   isEligibleForWorktreeReap,
   isEligibleForMetadataPrune,
   createReaper,
@@ -636,5 +637,101 @@ describe('sweep logic', () => {
     expect(sessionFiles.sessionExists('active-1')).toBe(true);
 
     reaper.shutdown();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Registered-only worktree resolution (P2.65)
+// ---------------------------------------------------------------------------
+
+describe('resolveWorktreePath (P2.65: registered paths only)', () => {
+  it('returns the registered worktree_path when set', () => {
+    expect(resolveWorktreePath({ worktree_path: '/home/x/agent-runs/run-a' })).toBe(
+      '/home/x/agent-runs/run-a',
+    );
+  });
+
+  it('returns null when worktree_path is absent', () => {
+    expect(resolveWorktreePath({})).toBeNull();
+  });
+
+  it('returns null when worktree_path is empty', () => {
+    expect(resolveWorktreePath({ worktree_path: '' })).toBeNull();
+  });
+});
+
+describe('unregistered sessions are never reaped or backfilled (P2.65)', () => {
+  let tmpDir: string;
+  let sessionFiles: SessionFiles;
+  let agentRunsDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reaper-unregistered-'));
+    sessionFiles = createSessionFiles(tmpDir);
+    agentRunsDir = path.join(tmpDir, 'agent-runs');
+    fs.mkdirSync(agentRunsDir);
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  /** Run-dir name `<YYYYMMDD-HHMMSS>-<slug>` derived from the session's created_at (UTC). */
+  function runDirNameFor(sessionId: string, slug: string): string {
+    const createdAt = sessionFiles.readMeta(sessionId).created_at;
+    const d = new Date(createdAt * 1000);
+    const pad = (n: number): string => n.toString().padStart(2, '0');
+    const stamp =
+      `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}` +
+      `-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}`;
+    return `${stamp}-${slug}`;
+  }
+
+  function terminalSession(sessionId: string): void {
+    sessionFiles.createSession(sessionId, 'test');
+    sessionFiles.updateMeta(sessionId, {
+      repo: 'org/myrepo',
+      status: 'completed',
+      completed_at: Math.floor(Date.now() / 1000) - 3600,
+      termination_reason: 'completed',
+      terminal_at: Math.floor(Date.now() / 1000) - 3600,
+    });
+  }
+
+  function makeReaper(): ReturnType<typeof createReaper> {
+    return createReaper({
+      config: { enabled: true, gracePeriodMinutes: 0, retentionDays: 30, agentRunsDir, sweepIntervalMinutes: 60 },
+      sessionFiles,
+      isActive: () => false,
+      log: nopLogger(),
+    });
+  }
+
+  it('sweep skips a terminal session with no worktree_path even when a matching run dir exists', () => {
+    terminalSession('unregistered-1');
+    const wtPath = path.join(agentRunsDir, runDirNameFor('unregistered-1', 'myrepo'));
+    fs.mkdirSync(wtPath);
+
+    const reaper = makeReaper();
+    reaper.start();
+
+    expect(fs.existsSync(wtPath)).toBe(true);
+    expect(sessionFiles.readMeta('unregistered-1').worktree_reaped_at).toBeUndefined();
+    reaper.shutdown();
+  });
+
+  it('backfill leaves meta.json byte-identical', () => {
+    terminalSession('unregistered-2');
+    const wtPath = path.join(agentRunsDir, runDirNameFor('unregistered-2', 'myrepo'));
+    fs.mkdirSync(wtPath);
+
+    const metaPath = sessionFiles.getSessionPaths('unregistered-2').meta;
+    const before = fs.readFileSync(metaPath);
+
+    const reaper = makeReaper();
+    reaper.start(); // runs backfill, then sweep
+    reaper.shutdown();
+
+    expect(fs.readFileSync(metaPath).equals(before)).toBe(true);
   });
 });

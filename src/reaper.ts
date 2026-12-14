@@ -162,6 +162,23 @@ export function discoverWorktree(
 }
 
 // ---------------------------------------------------------------------------
+// Registered worktree resolution (pure)
+// ---------------------------------------------------------------------------
+
+/**
+ * Return the worktree path a session has registered, or null when none is
+ * registered. Only `meta.worktree_path` is trusted: run-directory names are
+ * never guessed, because a guessed match can point at a live session's
+ * checkout (P2.65). Sessions that never called `register_worktree` are not reaped.
+ */
+export function resolveWorktreePath(meta: Pick<SessionMeta, 'worktree_path'>): string | null {
+  if (typeof meta.worktree_path === 'string' && meta.worktree_path.length > 0) {
+    return meta.worktree_path;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
 // Eligibility check (pure)
 // ---------------------------------------------------------------------------
 
@@ -280,13 +297,6 @@ export function createReaper(deps: {
     }
   }
 
-  function resolveWorktreePath(sessionId: string, meta: SessionMeta): string | null {
-    if (typeof meta.worktree_path === 'string' && meta.worktree_path.length > 0) {
-      return meta.worktree_path;
-    }
-    return discoverWorktree(config.agentRunsDir, sessionId, meta.repo, meta.created_at, log);
-  }
-
   function handleGraceExpiry(sessionId: string): void {
     graceTimers.delete(sessionId);
     if (shuttingDown) return;
@@ -308,9 +318,9 @@ export function createReaper(deps: {
       return;
     }
 
-    const worktreePath = resolveWorktreePath(sessionId, meta);
+    const worktreePath = resolveWorktreePath(meta);
     if (worktreePath === null) {
-      log.debug('No worktree to reap', { sessionId });
+      log.debug('No registered worktree to reap', { sessionId });
       return;
     }
 
@@ -362,7 +372,7 @@ export function createReaper(deps: {
       const age = nowSec - terminalAt;
       if (age < gracePeriodSeconds) continue;
 
-      const worktreePath = resolveWorktreePath(session.session_id, session);
+      const worktreePath = resolveWorktreePath(session);
       if (worktreePath === null) continue;
 
       if (deleteWorktree(session.session_id, worktreePath)) {
@@ -403,6 +413,11 @@ export function createReaper(deps: {
     log.info('Reaper sweep complete', stats);
   }
 
+  /**
+   * Log run directories that name-matching would attribute to sessions without a
+   * registered worktree. Candidates are informational only and are never written to
+   * meta (P2.65): a guessed path must not become trusted for reaping.
+   */
   function backfill(): void {
     let sessions: SessionMeta[];
     try {
@@ -412,14 +427,14 @@ export function createReaper(deps: {
       return;
     }
 
-    let discovered = 0;
+    let candidates = 0;
     for (const session of sessions) {
       if (session.status === 'active') continue;
       if (isActive(session.session_id)) continue;
 
       if (typeof session.worktree_path === 'string' && session.worktree_path.length > 0) continue;
 
-      const worktreePath = discoverWorktree(
+      const candidate = discoverWorktree(
         config.agentRunsDir,
         session.session_id,
         session.repo,
@@ -427,30 +442,14 @@ export function createReaper(deps: {
         log,
       );
 
-      if (worktreePath !== null) {
-        try {
-          const paths = sessionFiles.getSessionPaths(session.session_id);
-          const raw = fs.readFileSync(paths.meta, 'utf-8');
-          const meta = JSON.parse(raw) as Record<string, unknown>;
-          meta['worktree_path'] = worktreePath;
-          const tmpPath = paths.meta + `.tmp-${process.pid}-${Date.now()}`;
-          const fd = fs.openSync(tmpPath, 'w');
-          try {
-            fs.writeSync(fd, JSON.stringify(meta, null, 2) + '\n');
-            fs.fsyncSync(fd);
-          } finally {
-            fs.closeSync(fd);
-          }
-          fs.renameSync(tmpPath, paths.meta);
-          discovered++;
-        } catch {
-          // Best effort
-        }
+      if (candidate !== null) {
+        candidates++;
+        log.info('Reaper backfill candidate', { sessionId: session.session_id, path: candidate });
       }
     }
 
-    if (discovered > 0) {
-      log.info('Startup backfill discovered worktree paths', { discovered });
+    if (candidates > 0) {
+      log.info('Startup backfill found unregistered worktree candidates', { candidates });
     }
   }
 
