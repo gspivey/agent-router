@@ -33,32 +33,50 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 151. Cron and continuous runs re-arm after a timed-out session
+### 151a. Cron guard re-fire after timeout, runner retry with backoff, notify dependency
 
 `canCronRefire` (`src/cron-guard.ts:8-11`) blocks every later cron fire once the repo's last
 terminal session is `failed`, and `notifySessionEnded` (`src/continuous-runner.ts:386`) stops the
 chain with `item_failed` on any non-merged end. On 2026-12-11 this skipped 60 consecutive
-`edit-director-scheduled` fires (~30 h) after one `timeout_inactivity`. Let the guard allow
+`edit-director-scheduled` fires (~30 h) after one `timeout_inactivity`. Allow the guard to
 re-fire after a `failed` session ended by `timeout_inactivity` or `timeout_max_lifetime`, unless
 the last 3 terminal sessions for the repo all failed. Make the runner retry a timeout end on
 the same item after a backoff (5, 15, 45 min) and stop with a new `repeated_failure` reason (with
-a session-end notification) after 3 consecutive non-merged ends. Pass the runner
-`getConfig: () => configHolder.current` instead of the startup `config` (`src/index.ts:865`) so
-hot-reloaded repo config applies. Add `trigger: 'cron' | 'cli' | 'retry'` to `startRun`, to the
-`Continuous run started` and `next session started` log lines and to the run DTO, plus an
-`agent-router start-continuous --repo <owner/repo>` subcommand (mirror of `stop-continuous`)
-that starts a stopped run with `trigger: 'cli'`. The backoff retry calls `_continueRun` with
-a `retry: true` flag that skips the `no_progress` check (the timed-out session did not tick its
-item, so every retry would stop otherwise). Define the injected `notify: (repo, stopReason,
-lastSessionId) => void` dependency: it is called whenever `notifyOnSessionEnd` is configured in
-the repo config, NOT filtered by `shouldNotify`; 155 and 160 reuse it. `items_completed`
-increments only on `merged` (and `blocked`, from 152). Tier 1: guard cases; backoff schedule;
-`repeated_failure` after 3; trigger recorded; retry path: timeout then retry spawns, no
+a session-end notification) after 3 consecutive non-merged ends. The backoff
+retry calls `_continueRun(repo, { retry: true })`; the `retry: true` flag
+skips the `no_progress` check (the timed-out session did not tick its item, so every retry would
+stop otherwise). Define the injected `notify: (repo, stopReason, lastSessionId) => void`
+dependency: it is called whenever `notifyOnSessionEnd` is set (a top-level config key at the
+router level, NOT per-repo; NOT filtered by `shouldNotify`). Later disk-hold and pacing items reuse it.
+`items_completed` increments only on `merged` (a later item adds `blocked`). Tier 1: guard cases;
+backoff schedule; `repeated_failure` after 3; retry path: timeout then retry spawns, no
 `no_progress` stop; `notify` def. Tier 2: a fake agent that idles past a 1-minute inactivity
 timeout is retried without CLI input.
 
-- Spec: `BACKLOG.md § P2.67`
-- Held: spec review round 3 pending (not queued)
+- Spec: `BACKLOG.md § P2.67a`
+- Depends on: none
+
+- [ ] Complete · PR: --
+
+---
+
+### 151b. getConfig for hot-reload, trigger dispatch on startRun, start-continuous CLI
+
+Depends on: 151a.
+
+Pass the runner `getConfig: () => configHolder.current` instead of the startup `config`
+(`src/index.ts:865`) so hot-reloaded repo config applies. Add `trigger: 'cron' | 'cli' | 'retry'`
+to `startRun`, to the `Continuous run started` and `next session started` log lines and to the run
+DTO. Cron fires pass `cron`, the 151a backoff spawns
+pass `retry`, and this item adds the `agent-router start-continuous --repo <owner/repo>`
+subcommand (mirror of `stop-continuous`) that starts a stopped run with `trigger: 'cli'`.
+The IPC op in `cli-server.ts` finds the repo's cron entry, refuses when the repo is not
+`continuous: true` or a run is already running, and calls `startRun(..., 'cli')`.
+
+- Spec: `BACKLOG.md § P2.67b`
+- Depends on: 151a
+
+- [ ] Complete · PR: --
 
 ---
 
