@@ -3173,7 +3173,7 @@ item 112 merged at 03:40:26Z, next item started 03:59:41Z (`AR-CONTINUOUS-BUGS.m
 
 ---
 
-### P2.67 — Cron and continuous runs re-arm after a timed-out session
+### P2.67a — Cron guard re-fire after timeout, runner retry with backoff, notify dependency
 
 **Why this exists.** Two guards turn one timed-out session into an indefinite stall:
 
@@ -3185,10 +3185,7 @@ item 112 merged at 03:40:26Z, next item started 03:59:41Z (`AR-CONTINUOUS-BUGS.m
   on any non-merged end; `_continueRun` and `startRun` also stop with `item_failed` at lines 154,
   220, 237, 261 and 354. Nothing retries.
 
-Across ten items this cost ~87 h of idle queue. Two smaller gaps ride along: the runner keeps
-the `config` it was created with (`src/index.ts:865`), so hot-reloaded repo config
-(`configHolder`, line 511) never reaches it; and `Continuous run started` does not say whether a
-cron fire or a human started the run, so manual kicks cannot be counted.
+Across ten items this cost ~87 h of idle queue.
 
 **What changes.**
 
@@ -3198,24 +3195,21 @@ cron fire or a human started the run, so manual kicks cannot be counted.
   are all `failed` (then block and log `repeated_failure`). `handleCronFire` passes the list.
 - `src/continuous-runner.ts`:
   - New stop reason `repeated_failure` in `ContinuousRunStopReason`; new state fields
-    `consecutive_failures` (reset on `merged`) and `trigger`.
+    `consecutive_failures` (reset on `merged`).
   - On a `timeout_inactivity`/`timeout_max_lifetime` end with fewer than 3 consecutive
     failures: set phase `pending`, schedule `_continueRun` after 5, 15 or 45 minutes (index =
     failures − 1) via the existing `pendingTimers`, and log `Continuous runner: retry scheduled`
     with `delay_minutes`. `requestStop` during that wait stops with `operator_request`
     (existing pending-phase branch).
   - On the third consecutive non-merged end: `_stopRun(repo, 'repeated_failure')` and call the
-    injected `notify` dep (the session-end notifier used in `src/index.ts:836-840`).
+    injected `notify` dep (the session-end notifier, called whenever `notifyOnSessionEnd` is set
+    as a top-level config key — NOT filtered by `shouldNotify`).
   - Other non-merged ends keep today's `item_failed` stop.
-  - Deps: replace `config` with `getConfig: () => AgentRouterConfig`; `src/index.ts` passes
-    `() => configHolder.current`.
-  - `startRun(cronEntry, repoConfig, trigger: 'cron' | 'cli' | 'retry')`; the `Continuous run
-    started` and `Continuous runner: next session started` log lines and `ContinuousRunDTO`
-    carry `trigger` (`retry` for backoff spawns).
-- `src/cli-server.ts` + `bin/agent-router.ts`: `start_continuous` op and
-  `agent-router start-continuous --repo <owner/repo>`, mirroring `stop_continuous` (line 98).
-  It finds the repo's cron entry, refuses when the repo is not `continuous: true` or a run is
-  already running, and calls `startRun(..., 'cli')`.
+  - Backoff calls `_continueRun(repo, { retry: true })` which skips the `no_progress` check.
+- Injected `notify` dependency: `notify: (repo, stopReason, lastSessionId) => void`. Called
+  whenever `notifyOnSessionEnd` is set as a top-level config key (NOT per-repo, NOT filtered by
+  `shouldNotify`). Later disk-hold and pacing items reuse it.
+- `items_completed` increments only on `merged` (a later item adds `blocked`).
 
 **Mini spec.**
 
@@ -3224,17 +3218,47 @@ cron fire or a human started the run, so manual kicks cannot be counted.
   after three newest `failed` (do not test `while active`; `handleCronFire` filters out `active`
   before it calls the guard).
 - Tier 1 (runner): backoff delays 5/15/45 min with fake timers; `consecutive_failures` resets on
-  `merged`; third failure stops with `repeated_failure` and calls `notify` once; `trigger` is
-  `cron` from `handleCronFire`, `cli` from the IPC op, `retry` for backoff spawns; a repo
-  config change through `getConfig` is visible to the next `_continueRun`; retry path: calling
+  `merged`; third failure stops with `repeated_failure` and calls `notify` once; retry path: calling
   `_continueRun(repo, { retry: true })` skips the `no_progress` check so the timed-out retry
   spawns instead of stopping; `notify` dep: `notify: (repo, stopReason, lastSessionId) => void`,
-  sent whenever `notifyOnSessionEnd` is configured (NOT filtered by `shouldNotify`);
-  `items_completed` increments only on `merged` (and `blocked`, from 152).
+  called whenever `notifyOnSessionEnd` is set as a top-level config key (NOT filtered by
+  `shouldNotify`); `items_completed` increments only on `merged` (a later item adds `blocked`).
 - Tier 2: a continuous run whose fake agent idles past a 1-minute inactivity timeout spawns a
   second session after the (test-shortened) backoff with no CLI input.
 
-**Acceptance.** ROADMAP item 151 is ticked. `npm run typecheck` and `npm test` pass. `journalctl`
+**Acceptance.** ROADMAP item 151a is ticked. `npm run typecheck` and `npm test` pass.
+
+---
+
+### P2.67b — getConfig for hot-reload, trigger dispatch on startRun, start-continuous CLI
+
+**Why this exists.** The runner keeps the `config` it was created with (`src/index.ts:865`), so
+hot-reloaded repo config (`configHolder`, line 511) never reaches it; and `Continuous run started`
+does not say whether a cron fire or a human started the run, so manual kicks cannot be counted.
+
+**What changes.**
+
+- New run state field and DTO field `trigger`.
+- Deps: replace `config` with `getConfig: () => AgentRouterConfig`; `src/index.ts` passes
+  `() => configHolder.current`.
+- `startRun(cronEntry, repoConfig, trigger: 'cron' | 'cli' | 'retry')`; the `Continuous run
+  started` and `Continuous runner: next session started` log lines and `ContinuousRunDTO`
+  carry `trigger` (`retry` for backoff spawns, `cli` for manual kicks, `cron` for scheduled).
+- `src/cli-server.ts` + `bin/agent-router.ts`: `start_continuous` op and
+  `agent-router start-continuous --repo <owner/repo>`, mirroring `stop_continuous` (line 98).
+  It finds the repo's cron entry, refuses when the repo is not `continuous: true` or a run is
+  already running, and calls `startRun(..., 'cli')`.
+
+**Mini spec.**
+
+- Tier 1: `getConfig` returns the current `configHolder.current` at call time, not the value at
+  runner construction; `trigger` is present on the run DTO and in `Continuous run started` and
+  `next session started` log lines; its value is `cron` from `handleCronFire` and `retry` for
+  backoff spawns.
+- Tier 1: `start_continuous` IPC op and `start-continuous --repo` CLI command refuse when
+  `continuous: false` or a run is already running; otherwise they call `startRun(..., 'cli')`.
+
+**Acceptance.** ROADMAP item 151b is ticked. `npm run typecheck` and `npm test` pass. `journalctl`
 lines for `Continuous run started` include `trigger`.
 
 ---
