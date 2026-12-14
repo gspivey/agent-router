@@ -33,39 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 150. Resume sessions after a daemon stop; document `OOMPolicy=continue`
-
-An OOM kill of any process in the daemon's cgroup (e.g. a Vitest worker in a session) makes
-systemd stop `agent-router.service` (default `OOMPolicy=stop`). The SIGTERM shutdown path
-(`src/session-mgr.ts` `shutdown()`, ~line 1634) then writes `status: abandoned`,
-`termination_reason: shutdown` to every live session, and the startup scan
-`resumeSessions()` (line 1532) only reloads sessions still `active`, so nothing resumes.
-In `shutdown()`, leave a session that has a `kiro_session_id` as `status: active` (stamp a new
-optional `shutdown_at` in `SessionMeta`) so the existing resume scan reloads it; sessions with
-no `kiro_session_id` keep today's `abandoned/shutdown`. `onSessionEnded` must not fire for a
-session left resumable. In `README.md`, document the operator step
-`sudo systemctl edit agent-router` with `[Service] OOMPolicy=continue`, then
-`sudo systemctl daemon-reload && sudo systemctl restart agent-router`. Tier 1: shutdown leaves
-resumable sessions `active` with `shutdown_at` and abandons the rest. Tier 2: a daemon stopped
-and restarted with a resumable fake session resumes it via `session/load`.
-
-After a successful resume of a session that has `shutdown_at` (i.e. the
-OOM-resume path), inject one `router` prompt: *"The daemon restarted while you were working.
-Check `git status` in your worktree and continue the current item."* The test-side Tier 2
-asserts this prompt arrives without the test injecting one. Add `resume_count` to
-`SessionMeta` (initialised to `0` or `undefined`). If `resume_count` is already >= 2, abandon
-the session without resuming (write `status: abandoned`, `termination_reason:
-terminated_by_restart`); else resume, increment `resume_count`, clear only `shutdown_at`,
-inject the prompt, and leave `resume_count` set for the next restart. `resume_count` is never
-cleared. Add a Tier 1 case. As a known limit: continuous-run state lives in memory (the `runs`
-Map in `src/continuous-runner.ts:97`), so after a restart the resumed session's end has no run
-to continue — the chain resumes only at the next cron fire.
-
-- Spec: `BACKLOG.md § P2.64`
-- [ ] Complete · PR: —
-
----
-
 ### 151. Cron and continuous runs re-arm after a timed-out session
 
 `canCronRefire` (`src/cron-guard.ts:8-11`) blocks every later cron fire once the repo's last
@@ -267,6 +234,39 @@ Depends on 151, 155, 157, 158, 159. Pure helpers `loadPacingState(filePath)` and
 ---
 
 ## Completed
+
+### 150. Resume sessions after a daemon stop; document `OOMPolicy=continue`
+
+An OOM kill of any process in the daemon's cgroup (e.g. a Vitest worker in a session) makes
+systemd stop `agent-router.service` (default `OOMPolicy=stop`). The SIGTERM shutdown path
+(`src/session-mgr.ts` `shutdown()`, ~line 1634) then writes `status: abandoned`,
+`termination_reason: shutdown` to every live session, and the startup scan
+`resumeSessions()` (line 1532) only reloads sessions still `active`, so nothing resumes.
+In `shutdown()`, leave a session that has a `kiro_session_id` as `status: active` (stamp a new
+optional `shutdown_at` in `SessionMeta`) so the existing resume scan reloads it; sessions with
+no `kiro_session_id` keep today's `abandoned/shutdown`. `onSessionEnded` must not fire for a
+session left resumable. In `README.md`, document the operator step
+`sudo systemctl edit agent-router` with `[Service] OOMPolicy=continue`, then
+`sudo systemctl daemon-reload && sudo systemctl restart agent-router`. Tier 1: shutdown leaves
+resumable sessions `active` with `shutdown_at` and abandons the rest. Tier 2: a daemon stopped
+and restarted with a resumable fake session resumes it via `session/load`.
+
+After a successful resume of a session that has `shutdown_at` (i.e. the
+OOM-resume path), inject one `router` prompt: *"The daemon restarted while you were working.
+Check `git status` in your worktree and continue the current item."* The test-side Tier 2
+asserts this prompt arrives without the test injecting one. Add `resume_count` to
+`SessionMeta` (initialised to `0` or `undefined`). If `resume_count` is already >= 2, abandon
+the session without resuming (write `status: abandoned`, `termination_reason:
+terminated_by_restart`); else resume, increment `resume_count`, clear only `shutdown_at`,
+inject the prompt, and leave `resume_count` set for the next restart. `resume_count` is never
+cleared. Add a Tier 1 case. As a known limit: continuous-run state lives in memory (the `runs`
+Map in `src/continuous-runner.ts:97`), so after a restart the resumed session's end has no run
+to continue — the chain resumes only at the next cron fire.
+
+- Spec: `BACKLOG.md § P2.64`
+- [x] Complete · PR: #227
+
+---
 
 ### 149. Reaper uses only registered worktree paths (no name-guessing)
 

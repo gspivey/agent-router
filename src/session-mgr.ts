@@ -713,6 +713,78 @@ export function createSessionManager(deps: {
     }
   }
 
+  /** Max daemon-restart resumes for a shutdown-marked session before it is abandoned. */
+  const MAX_RESTART_RESUMES = 2;
+
+  /** Prompt injected after a successful resume of a shutdown-marked session. */
+  const ROUTER_RESUME_PROMPT =
+    'The daemon restarted while you were working. Check `git status` in your worktree and continue the current item.';
+
+  /** End a session that cannot be resumed on startup as `abandoned/terminated_by_restart`. */
+  function abandonOnRestart(sessionId: string): void {
+    try {
+      sessionFiles.appendStream(sessionId, {
+        ts: new Date().toISOString(),
+        source: 'router',
+        type: 'session_ended',
+        reason: 'terminated_by_restart',
+      });
+      sessionFiles.updateMeta(sessionId, {
+        status: 'abandoned',
+        completed_at: Math.floor(Date.now() / 1000),
+        termination_reason: 'terminated_by_restart',
+      });
+      markTerminalAndNotifyReaper(sessionId);
+    } catch {
+      // Best effort
+    }
+  }
+
+  /**
+   * On a clean shutdown, a session with a kiro_session_id stays `active` and is
+   * stamped with `shutdown_at` so resumeSessions() reloads it on the next start.
+   * Returns false (caller falls back to abandoning) when the session is not
+   * resumable or the stamp cannot be written.
+   */
+  function leaveResumableAtShutdown(handle: SessionHandle): boolean {
+    const { sessionId } = handle;
+    let meta: SessionMeta;
+    try {
+      meta = sessionFiles.readMeta(sessionId);
+    } catch {
+      return false;
+    }
+    if (meta.status !== 'active' || meta.kiro_session_id === undefined || meta.kiro_session_id === '') {
+      return false;
+    }
+    try {
+      sessionFiles.updateMeta(sessionId, { shutdown_at: Math.floor(Date.now() / 1000) });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log.warn('Could not stamp shutdown_at; session will be abandoned', { sessionId, error: msg });
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Drop a shutdown-resumable session from the live registry and kill its agent
+   * process. Deliberately skips onSessionEnded, worktree removal, session_ended
+   * and terminal meta: the session is expected to be reloaded on restart.
+   */
+  function detachResumableSession(handle: SessionHandle, promises: Promise<void>[]): void {
+    const { sessionId } = handle;
+    registry.remove(sessionId);
+    cleanupIsolationState(sessionId);
+    promises.push(
+      handle.acp.kill().catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        log.error('Failed to kill resumable session during shutdown', { sessionId, error: msg });
+      }),
+    );
+    promises.push(handle.eventQueue.shutdown(5).catch(() => {}));
+  }
+
   /** Set terminal_at on a session's meta and notify the reaper. */
   function markTerminalAndNotifyReaper(sessionId: string): void {
     const nowSec = Math.floor(Date.now() / 1000);
@@ -1582,26 +1654,22 @@ export function createSessionManager(deps: {
       for (const meta of activeSessions) {
         const sessionId = meta.session_id;
         const kiroSessionId = meta.kiro_session_id;
+        const shutdownMarked = typeof meta.shutdown_at === 'number';
 
         if (kiroSessionId === undefined || kiroSessionId === '') {
           // No kiro_session_id — cannot resume, mark terminated
           log.warn('Cannot resume session: no kiro_session_id', { sessionId });
-          try {
-            sessionFiles.appendStream(sessionId, {
-              ts: new Date().toISOString(),
-              source: 'router',
-              type: 'session_ended',
-              reason: 'terminated_by_restart',
-            });
-            sessionFiles.updateMeta(sessionId, {
-              status: 'abandoned',
-              completed_at: Math.floor(Date.now() / 1000),
-              termination_reason: 'terminated_by_restart',
-            });
-            markTerminalAndNotifyReaper(sessionId);
-          } catch {
-            // Best effort
-          }
+          abandonOnRestart(sessionId);
+          terminated++;
+          continue;
+        }
+
+        if (shutdownMarked && (meta.resume_count ?? 0) >= MAX_RESTART_RESUMES) {
+          log.warn('Abandoning session: restart-resume limit reached', {
+            sessionId,
+            resumeCount: meta.resume_count,
+          });
+          abandonOnRestart(sessionId);
           terminated++;
           continue;
         }
@@ -1619,6 +1687,14 @@ export function createSessionManager(deps: {
           });
           await acp.initialize();
           await acp.loadSession(kiroSessionId, mcpServersForSession(sessionId, capToken));
+
+          // Shutdown-marked resume: count it and clear the marker before the session goes live
+          if (shutdownMarked) {
+            sessionFiles.updateMeta(sessionId, {
+              resume_count: (meta.resume_count ?? 0) + 1,
+              shutdown_at: null,
+            });
+          }
 
           // Rebuild session handle
           const paths = sessionFiles.getSessionPaths(sessionId);
@@ -1649,25 +1725,19 @@ export function createSessionManager(deps: {
 
           log.info('Session resumed after restart', { sessionId, kiroSessionId });
           resumed++;
+
+          if (shutdownMarked) {
+            // Fire-and-forget: enqueue resolves only after the agent finishes the turn,
+            // and startup must not block on it.
+            turnQueue.enqueue(ROUTER_RESUME_PROMPT, 'router').catch((err: unknown) => {
+              const msg = err instanceof Error ? err.message : String(err);
+              log.warn('Resume prompt delivery failed', { sessionId, error: msg });
+            });
+          }
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
           log.warn('Failed to resume session, marking terminated_by_restart', { sessionId, error: msg });
-          try {
-            sessionFiles.appendStream(sessionId, {
-              ts: new Date().toISOString(),
-              source: 'router',
-              type: 'session_ended',
-              reason: 'terminated_by_restart',
-            });
-            sessionFiles.updateMeta(sessionId, {
-              status: 'abandoned',
-              completed_at: Math.floor(Date.now() / 1000),
-              termination_reason: 'terminated_by_restart',
-            });
-            markTerminalAndNotifyReaper(sessionId);
-          } catch {
-            // Best effort
-          }
+          abandonOnRestart(sessionId);
           terminated++;
         }
       }
@@ -1715,6 +1785,10 @@ export function createSessionManager(deps: {
       const idlePromises: Promise<void>[] = [];
       for (const handle of idle) {
         const { sessionId } = handle;
+        if (leaveResumableAtShutdown(handle)) {
+          detachResumableSession(handle, idlePromises);
+          continue;
+        }
         fireOnSessionEnded(sessionId, handle.repo ?? undefined, 'shutdown');
         registry.remove(sessionId);
         sessionStates.delete(sessionId);
@@ -1793,6 +1867,10 @@ export function createSessionManager(deps: {
       const busyPromises: Promise<void>[] = [];
       for (const handle of busy) {
         const { sessionId } = handle;
+        if (leaveResumableAtShutdown(handle)) {
+          detachResumableSession(handle, busyPromises);
+          continue;
+        }
         // Determine the termination reason for the callback
         const busyShutdownReason = (() => {
           try {
