@@ -39,7 +39,7 @@ Read `.kiro/specs/cron-state-migration-fix/requirements.md`, `design.md`, and `t
 then implement tasks 1.1 and 1.2. Builds on the merged `src/db.ts`; no other open item is required first.
 
 - Spec: `.kiro/specs/cron-state-migration-fix/` · tasks 1.1, 1.2
-- [ ] Complete · PR: --
+- [ ] Complete · PR: —
 
 ---
 
