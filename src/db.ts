@@ -150,10 +150,10 @@ CREATE TABLE IF NOT EXISTS cron_state (
 `;
 
 // Migration: add last_fired_at to cron_state for databases created before this column existed.
-// SQLite 3.37+ supports IF NOT EXISTS on ALTER TABLE ADD COLUMN (Node 20+ bundles this version).
-const CRON_STATE_MIGRATION = `
-ALTER TABLE cron_state ADD COLUMN IF NOT EXISTS last_fired_at INTEGER;
-`;
+// SQLite has no IF NOT EXISTS for ADD COLUMN, so the migration reads the column list first and
+// runs ADD_COLUMN_SQL only when last_fired_at is missing. Errors from either statement propagate.
+const TABLE_INFO_PRAGMA = 'PRAGMA table_info(cron_state)';
+const ADD_COLUMN_SQL = 'ALTER TABLE cron_state ADD COLUMN last_fired_at INTEGER';
 
 export function initDatabase(dbPath: string): Database {
   const db = new BetterSqlite3(dbPath);
@@ -172,13 +172,11 @@ export function initDatabase(dbPath: string): Database {
   db.exec(PENDING_WAKES_DDL);
   db.exec(PENDING_WAKES_INDEX);
   db.exec(CRON_STATE_DDL);
-  // Run migration for databases created before last_fired_at was added.
-  try {
-    db.exec(CRON_STATE_MIGRATION);
-  } catch {
-    // Already present — ALTER TABLE IF NOT EXISTS is a best-effort guard;
-    // some older SQLite builds may not support IF NOT EXISTS on ADD COLUMN.
-    // In that case the column already exists and we can continue safely.
+  // Run migration for databases created before last_fired_at was added. Errors are not caught:
+  // a failed pragma or ALTER TABLE must surface rather than leave the schema half-migrated.
+  const cronStateColumns = db.prepare<[], { name: string }>(TABLE_INFO_PRAGMA).all();
+  if (!cronStateColumns.some((column) => column.name === 'last_fired_at')) {
+    db.exec(ADD_COLUMN_SQL);
   }
 
   // Prepared statements

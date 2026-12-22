@@ -33,16 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 161. Fix the `cron_state` migration so an existing database gets `last_fired_at`
-
-Read `.kiro/specs/cron-state-migration-fix/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement tasks 1.1 and 1.2. Builds on the merged `src/db.ts`; no other open item is required first.
-
-- Spec: `.kiro/specs/cron-state-migration-fix/` · tasks 1.1, 1.2
-- [ ] Complete · PR: —
-
----
-
 ### 152. Structured `blocked` session outcome (wire `report_outcome` for sessions)
 
 `report_outcome` is advertised by `src/mcp-server.ts:164`, but `src/agent-server.ts:781` answers
@@ -215,6 +205,16 @@ Depends on 151, 155, 157, 158, 159. Pure helpers `loadPacingState(filePath)` and
 ---
 
 ## Completed
+
+### 161. Fix the `cron_state` migration so an existing database gets `last_fired_at`
+
+Read `.kiro/specs/cron-state-migration-fix/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 1.1 and 1.2. Builds on the merged `src/db.ts`; no other open item is required first.
+
+- Spec: `.kiro/specs/cron-state-migration-fix/` · tasks 1.1, 1.2
+- [x] Complete · PR: #232
+
+---
 
 ### 151b. getConfig for hot-reload, trigger dispatch on startRun, start-continuous CLI
 
