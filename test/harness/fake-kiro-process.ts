@@ -120,6 +120,10 @@ async function main(): Promise<void> {
     const req = parsed as unknown as ACPRequest;
     record({ kind: 'request', method: req.method, params: req.params ?? null });
 
+    // A JSON-RPC notification (no id, e.g. session/cancel) gets no response. Answering it
+    // would write a line with neither id nor method, which the client reads as a notification.
+    if (req.id === undefined) continue;
+
     // Find a matching step
     const step = scenario.steps.find((s) => s.trigger === req.method);
 
