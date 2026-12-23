@@ -187,8 +187,8 @@ Rules for every task:
     - Creates: `test/tier1/session-mgr-green-pr-props.test.ts`
     - Depends on: 14.2
 
-- [ ] 15. Update CI check wording in `src/prompt.ts` (C5)
-  - [ ] 15.1 Modify `composeCheckRunPrompt` in `src/prompt.ts` to describe `skipped` as "was skipped" and `neutral` as "finished neutral" (C5)
+- [x] 15. Update CI check wording in `src/prompt.ts` (C5)
+  - [x] 15.1 Modify `composeCheckRunPrompt` in `src/prompt.ts` to describe `skipped` as "was skipped" and `neutral` as "finished neutral" (C5)
     - `composeCheckRunPrompt` (`src/prompt.ts:49`) renders `Check run "<name>" <verb> (conclusion: <conclusion>).` with `const verb = conclusion === 'success' ? 'passed' : 'failed'` (`src/prompt.ts:53`), so `skipped` and `neutral` are currently rendered as "failed". Replace that verb with per-conclusion wording: `skipped` -> "was skipped", `neutral` -> "finished neutral"; keep `success` -> "passed", `failure` -> "failed", and the current fallback for every other conclusion (including a `null` conclusion from a check that has not completed, which arrives as `'unknown'` via `payload.check_run.conclusion ?? 'unknown'` (`src/prompt.ts:52`) and renders `failed (conclusion: unknown)`). See design C5 and assumption A1.
     - Tests: `test/tier1/prompt-ci-wording.test.ts`: `testSkippedCheckWording`, `testNeutralCheckWording`, `testExistingSuccessAndFailureUnchanged`, `testNullConclusionWordingUnchanged`
     - Creates: `test/tier1/prompt-ci-wording.test.ts`
