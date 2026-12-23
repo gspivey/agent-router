@@ -286,6 +286,10 @@ export interface MergePRResult {
  * per session, reducing the risk of one cleanup path missing a map.
  */
 export interface SessionState {
+  /** Turn-end close timer state (C1), created on first use. */
+  turnEndClose?: TurnEndCloseTimerState;
+  /** Handle of the armed turn-end close timer (C1). */
+  turnEndCloseTimer?: ReturnType<typeof setTimeout> | undefined;
   /** Inactivity timer — reset on every agent notification. */
   inactivityTimer: ReturnType<typeof setTimeout> | undefined;
   /** Absolute max-lifetime timer — hard cap regardless of activity. */
@@ -448,6 +452,25 @@ function createSessionRegistry(): SessionRegistry {
 
 /** Minutes after a turn ends without a report before the close timer fires, when unconfigured. */
 export const TURN_END_CLOSE_DEFAULT_MINUTES = 6;
+
+/** Minutes the close timer waits when the final message matches TURN_END_WAIT_MESSAGE_REGEX. */
+export const TURN_END_CLOSE_WAIT_MINUTES = 45;
+
+/** Final messages that say work continues elsewhere: the close waits the longer period (C1). */
+export const TURN_END_WAIT_MESSAGE_REGEX =
+  /background|when it finishes|once it finishes|still running|waiting (for|on)|will (run|check|continue|resume)|in progress|after (it|the build|ci)/i;
+
+/** Per-session state of the turn-end close timer (C1). */
+export interface TurnEndCloseTimerState {
+  /** When the timer was last armed (ms since the epoch). */
+  startedAt: number;
+  /** Agent message text since the last tool call or prompt delivery, chunks joined in order. */
+  finalMessage: string;
+  /** Whether the timer is currently armed. */
+  isActive: boolean;
+  /** When the armed timer fires (ms since the epoch). */
+  scheduledFiresAt: number;
+}
 
 /** The notification categories the turn-end, resend and quiet-time logic depend on (C1). */
 export type NotificationCategory = 'agent_message' | 'tool_call' | 'agent_activity' | 'usage';
@@ -640,6 +663,7 @@ export function createSessionManager(deps: {
   const inactivityMs = timeout.inactivityMinutes * 60 * 1000;
   const maxLifetimeMs = timeout.maxLifetimeMinutes * 60 * 1000;
   const gracePeriodMs = timeout.gracePeriodAfterMergeSeconds * 1000;
+  const turnEndCloseMinutes = timeout.turnEndCloseMinutes ?? TURN_END_CLOSE_DEFAULT_MINUTES;
   const registry = createSessionRegistry();
   // Sessions whose createSession has not settled: counted by hasActiveSessionForRepo.
   const startingSessions = new Map<string, StartingSession>();
@@ -1129,6 +1153,122 @@ export function createSessionManager(deps: {
     state.inactivityTimer = timer;
   }
 
+  // --- Turn-end close timer (C1; papercuts W1 tasks 2.1 and 2.2) -----------
+
+  /** The close-timer state of a session, created on first use. */
+  function turnEndCloseOf(sessionId: string): TurnEndCloseTimerState {
+    const state = getOrCreateState(sessionId);
+    state.turnEndClose ??= { startedAt: 0, finalMessage: '', isActive: false, scheduledFiresAt: 0 };
+    return state.turnEndClose;
+  }
+
+  /**
+   * Arm the close timer with `finalMessage` as the candidate final message, replacing any
+   * armed timer. The delay is TURN_END_CLOSE_WAIT_MINUTES when the message matches
+   * TURN_END_WAIT_MESSAGE_REGEX, otherwise turnEndCloseMinutes. The callback is a placeholder
+   * until the firing task (5.1) closes the session from it.
+   */
+  function resetTurnEndCloseTimer(sessionId: string, finalMessage: string): void {
+    cancelTurnEndCloseTimer(sessionId);
+    const state = getOrCreateState(sessionId);
+    const close = turnEndCloseOf(sessionId);
+    const now = Date.now();
+    const minutes = TURN_END_WAIT_MESSAGE_REGEX.test(finalMessage)
+      ? TURN_END_CLOSE_WAIT_MINUTES
+      : turnEndCloseMinutes;
+    close.finalMessage = finalMessage;
+    close.startedAt = now;
+    close.isActive = true;
+    close.scheduledFiresAt = now + minutes * 60_000;
+
+    state.turnEndCloseTimer = setTimeout(() => {
+      state.turnEndCloseTimer = undefined;
+      close.isActive = false;
+      const handle = registry.get(sessionId);
+      if (handle !== undefined) resetInactivityTimer(sessionId, handle.acp);
+    }, minutes * 60_000);
+  }
+
+  /** Cancel the armed close timer, if any. The accumulated final message is kept. */
+  function cancelTurnEndCloseTimer(sessionId: string): void {
+    const state = sessionStates.get(sessionId);
+    if (state === undefined) return;
+    if (state.turnEndCloseTimer !== undefined) {
+      clearTimeout(state.turnEndCloseTimer);
+      state.turnEndCloseTimer = undefined;
+    }
+    if (state.turnEndClose !== undefined) state.turnEndClose.isActive = false;
+  }
+
+  /**
+   * Arm the close timer unless the session is neither registered nor still starting, or its
+   * turn queue holds a prompt (requirement 1.17: a hung turn with a prompt queued behind it is
+   * never closed). A turn end can arrive before createSession registers the session, when the
+   * first prompt's response shares a read with session/new; the starting entry covers that gap.
+   */
+  function armTurnEndCloseIfIdle(sessionId: string, finalMessage: string): void {
+    const handle = registry.get(sessionId);
+    const starting = startingSessions.get(sessionId);
+    if (handle === undefined && starting === undefined) return;
+    if (starting?.aborted === true) return;
+    if ((handle?.turnQueue.pending() ?? 0) > 0) return;
+    resetTurnEndCloseTimer(sessionId, finalMessage);
+  }
+
+  /**
+   * Register the turn-end handler on a freshly spawned client. Called once per client, in
+   * createSession and resumeSessions only. Only `end_turn` is a Turn_End.
+   */
+  function registerTurnEndHandler(sessionId: string, acp: ACPClient): void {
+    acp.onTurnEnd?.((stopReason) => {
+      if (stopReason !== 'end_turn') return;
+      armTurnEndCloseIfIdle(sessionId, sessionStates.get(sessionId)?.turnEndClose?.finalMessage ?? '');
+    });
+  }
+
+  /**
+   * The session's turn queue. A prompt that is enqueued cancels the close timer, and one
+   * that is delivered cancels it again and clears the accumulated final message.
+   */
+  function createSessionTurnQueue(sessionId: string, acp: ACPClient): TurnQueue {
+    return createTurnQueue(
+      acp,
+      sessionFiles,
+      sessionId,
+      log,
+      () => {
+        cancelTurnEndCloseTimer(sessionId);
+        const close = sessionStates.get(sessionId)?.turnEndClose;
+        if (close !== undefined) close.finalMessage = '';
+      },
+      () => {
+        cancelTurnEndCloseTimer(sessionId);
+      },
+    );
+  }
+
+  /** Apply one agent notification to the close timer (design C1 table, rows 1 to 4). */
+  function applyTurnEndNotification(sessionId: string, classification: NotificationClassification): void {
+    switch (classification.category) {
+      case 'agent_message': {
+        const close = turnEndCloseOf(sessionId);
+        close.finalMessage += classification.text ?? '';
+        cancelTurnEndCloseTimer(sessionId);
+        armTurnEndCloseIfIdle(sessionId, close.finalMessage);
+        return;
+      }
+      case 'tool_call':
+        turnEndCloseOf(sessionId).finalMessage = '';
+        cancelTurnEndCloseTimer(sessionId);
+        return;
+      case 'agent_activity':
+        cancelTurnEndCloseTimer(sessionId);
+        return;
+      case 'usage':
+        return;
+    }
+  }
+
   /**
    * Start a background notification consumer for a session.
    * Iterates over acp.notifications, translates each to a StreamEntry,
@@ -1140,6 +1280,7 @@ export function createSessionManager(deps: {
         for await (const notification of acp.notifications) {
           // Reset inactivity timer on every notification from the agent
           resetInactivityTimer(sessionId, acp);
+          applyTurnEndNotification(sessionId, classifyNotification(notification));
 
           const entry = translateNotification(notification);
           try {
@@ -1429,6 +1570,7 @@ export function createSessionManager(deps: {
           },
           adapterName,
         );
+        registerTurnEndHandler(sessionId, acp);
         // Count the session as starting until createSession settles (Requirement 8.1, 8.2).
         startingSessions.set(sessionId, { repo, acp });
 
@@ -1453,7 +1595,7 @@ export function createSessionManager(deps: {
         const eventQueue = createEventQueue();
 
         // 6b. Create per-session turn queue for serialized prompt delivery
-        const turnQueue = createTurnQueue(acp, sessionFiles, sessionId, log);
+        const turnQueue = createSessionTurnQueue(sessionId, acp);
 
         // 5. Build handle
         handle = {
@@ -1912,6 +2054,7 @@ export function createSessionManager(deps: {
             },
             meta.adapter,
           );
+          registerTurnEndHandler(sessionId, acp);
           await acp.initialize();
           await acp.loadSession(kiroSessionId, mcpServersForSession(sessionId, capToken));
 
@@ -1927,7 +2070,7 @@ export function createSessionManager(deps: {
           const paths = sessionFiles.getSessionPaths(sessionId);
 
           const eventQueue = createEventQueue();
-          const turnQueue = createTurnQueue(acp, sessionFiles, sessionId, log);
+          const turnQueue = createSessionTurnQueue(sessionId, acp);
 
           const handle: SessionHandle = {
             sessionId,

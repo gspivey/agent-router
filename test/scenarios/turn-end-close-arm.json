@@ -1,0 +1,21 @@
+{
+  "name": "turn-end-close-arm",
+  "steps": [
+    {
+      "trigger": "session/prompt",
+      "notifications": [
+        {
+          "jsonrpc": "2.0",
+          "method": "session/update",
+          "params": {
+            "update": {
+              "sessionUpdate": "agent_message_chunk",
+              "content": { "type": "text", "text": "Task complete" }
+            }
+          }
+        }
+      ],
+      "result": { "stopReason": "end_turn" }
+    }
+  ]
+}

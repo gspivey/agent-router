@@ -33,16 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 173. Arm, cancel and schedule the close timer
-
-Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement tasks 2.1, 2.2. Depends on item 172 (event classification and the config field).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · tasks 2.1, 2.2
-- [ ] Complete · PR: —
-
----
-
 ### 174. Suspend inactivity, clean up and guard completion
 
 Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -474,6 +464,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 173. Arm, cancel and schedule the close timer
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 2.1, 2.2. Depends on item 172 (event classification and the config field).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · tasks 2.1, 2.2
+- [x] Complete · PR: #251
+
+---
 
 ### 172. Detect a turn end and classify notifications
 
@@ -1352,7 +1352,6 @@ latency on merge instead of waiting for the next inactivity window.
 - [x] Complete · PR: #183
 
 ---
-
 
 ## Completed
 

@@ -1,0 +1,420 @@
+/**
+ * Tier 1 tests: the turn-end close timer, armed and cancelled (papercuts W1
+ * tasks 2.1 and 2.2, Requirements 1.1, 1.2, 1.4, 1.8, 1.17).
+ *
+ * The close timer is observed through the setTimeout / clearTimeout spies: its
+ * delay is 6 minutes by default (360000 ms), 45 minutes when the final message
+ * matches TURN_END_WAIT_MESSAGE_REGEX (2700000 ms), and `turnEndCloseMinutes`
+ * otherwise. The timer's callback is a placeholder until the firing task lands,
+ * so these tests never see a completeSession call.
+ */
+import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as os from 'node:os';
+import { createSessionManager, type SessionManager, type SessionHandle } from '../../src/session-mgr.js';
+import { createSessionFiles, type SessionFiles } from '../../src/session-files.js';
+import { initDatabase, type Database } from '../../src/db.js';
+import { createLogger, type Logger } from '../../src/log.js';
+import type { ACPClient, ACPNotification } from '../../src/acp.js';
+
+const SIX_MIN_MS = 6 * 60_000;
+const FORTY_FIVE_MIN_MS = 45 * 60_000;
+
+let rootDir: string;
+let sf: SessionFiles;
+let db: Database;
+let log: Logger;
+let setSpy: MockInstance<typeof setTimeout>;
+let clearSpy: MockInstance<typeof clearTimeout>;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-mgr-turn-end-t1-'));
+  sf = createSessionFiles(rootDir);
+  db = initDatabase(path.join(rootDir, 'agent-router.db'));
+  log = createLogger({ level: 'error', output: () => {} });
+  setSpy = vi.spyOn(globalThis, 'setTimeout');
+  clearSpy = vi.spyOn(globalThis, 'clearTimeout');
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  await db.shutdown();
+  fs.rmSync(rootDir, { recursive: true, force: true });
+});
+
+// ---------------------------------------------------------------------------
+// Fake ACP client: a push-driven notification stream, a captured turn-end
+// handler, and a sendPrompt that can be held in flight.
+// ---------------------------------------------------------------------------
+
+interface FakeAcp {
+  acp: ACPClient;
+  /** Prompt texts in delivery order. */
+  sent: string[];
+  /** When true, the next sendPrompt calls stay in flight until releaseHeld(). */
+  control: { hold: boolean };
+  push(notification: ACPNotification): void;
+  /** Report a session/prompt response with the given stopReason. */
+  endTurn(stopReason?: string): void;
+  releaseHeld(): void;
+}
+
+function fakeAcp(options: { endTurnDuringStart?: boolean } = {}): FakeAcp {
+  const queued: ACPNotification[] = [];
+  let wake: (() => void) | undefined;
+  const turnEndHandlers: Array<(stopReason: string | undefined) => void> = [];
+  const sent: string[] = [];
+  const control = { hold: false };
+  const held: Array<() => void> = [];
+
+  const notifications: AsyncIterable<ACPNotification> = {
+    [Symbol.asyncIterator]() {
+      return {
+        async next(): Promise<IteratorResult<ACPNotification>> {
+          while (queued.length === 0) {
+            await new Promise<void>((resolve) => {
+              wake = resolve;
+            });
+          }
+          const value = queued.shift();
+          if (value === undefined) return { done: true, value: undefined };
+          return { done: false, value };
+        },
+        async return(): Promise<IteratorResult<ACPNotification>> {
+          return { done: true, value: undefined };
+        },
+      };
+    },
+  };
+
+  const acp: ACPClient = {
+    initialize: () => Promise.resolve(),
+    newSession: () => Promise.resolve('acp-1'),
+    newSessionWithPrompt: () => {
+      // A fast first turn can report its end before createSession registers the session.
+      if (options.endTurnDuringStart === true) {
+        for (const handler of turnEndHandlers) handler('end_turn');
+      }
+      return Promise.resolve('acp-1');
+    },
+    loadSession: () => Promise.resolve(),
+    sendPrompt: (prompt: string) => {
+      sent.push(prompt);
+      if (!control.hold) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        held.push(resolve);
+      });
+    },
+    cancel: () => {},
+    notifications,
+    sessionEnded: new Promise(() => {}),
+    close: () => Promise.resolve(),
+    kill: () => Promise.resolve(),
+    onTurnEnd(handler) {
+      turnEndHandlers.push(handler);
+    },
+  };
+
+  return {
+    acp,
+    sent,
+    control,
+    push(notification) {
+      queued.push(notification);
+      const resolve = wake;
+      wake = undefined;
+      resolve?.();
+    },
+    endTurn(stopReason = 'end_turn') {
+      for (const handler of turnEndHandlers) handler(stopReason);
+    },
+    releaseHeld() {
+      while (held.length > 0) held.shift()?.();
+    },
+  };
+}
+
+const chunk = (text: string): ACPNotification => ({
+  method: 'session/update',
+  params: { update: { sessionUpdate: 'agent_message_chunk', content: { text } } },
+});
+const toolCall: ACPNotification = {
+  method: 'session/update',
+  params: { update: { sessionUpdate: 'tool_call' } },
+};
+const thoughtChunk: ACPNotification = {
+  method: 'session/update',
+  params: { update: { sessionUpdate: 'agent_thought_chunk' } },
+};
+const usageUpdate: ACPNotification = { method: '_kiro.dev/metadata', params: {} };
+
+/** Let the notification consumer and any queued promises run. */
+async function settle(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+/** Handles of every setTimeout call with the given delay, in call order. */
+function armedHandles(delayMs: number): unknown[] {
+  const handles: unknown[] = [];
+  setSpy.mock.calls.forEach((call, index) => {
+    if (call[1] === delayMs) handles.push(setSpy.mock.results[index]?.value);
+  });
+  return handles;
+}
+
+/** The most recent close-timer handle armed with the given delay. */
+function lastArmed(delayMs: number): unknown {
+  const handles = armedHandles(delayMs);
+  return handles[handles.length - 1];
+}
+
+interface Setup {
+  mgr: SessionManager;
+  fake: FakeAcp;
+  handle: SessionHandle;
+}
+
+async function startSession(
+  turnEndCloseMinutes?: number,
+  inactivityMinutes = 5,
+  options: { endTurnDuringStart?: boolean } = {},
+): Promise<Setup> {
+  const fake = fakeAcp(options);
+  const mgr = createSessionManager({
+    db,
+    sessionFiles: sf,
+    log,
+    acpSpawner: () => fake.acp,
+    sessionTimeout: {
+      inactivityMinutes,
+      maxLifetimeMinutes: 120,
+      gracePeriodAfterMergeSeconds: 60,
+      ...(turnEndCloseMinutes !== undefined ? { turnEndCloseMinutes } : {}),
+    },
+  });
+  const handle = await mgr.createSession('do the task');
+  await settle();
+  return { mgr, fake, handle };
+}
+
+describe('the close timer arms at a turn end (papercuts W1 task 2.1, Requirements 1.1, 1.2, 1.4)', () => {
+  it('testTurnEndCloseTimerStarts', async () => {
+    const { fake } = await startSession(6);
+    fake.push(chunk('Task complete'));
+    await settle();
+    fake.endTurn('end_turn');
+    await settle();
+
+    expect(armedHandles(SIX_MIN_MS).length).toBeGreaterThan(0);
+  });
+
+  it('testTurnEndCloseTimerCancelled', async () => {
+    const { fake } = await startSession(6);
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+    const armed = lastArmed(SIX_MIN_MS);
+
+    fake.push(toolCall);
+    await settle();
+
+    expect(clearSpy).toHaveBeenCalledWith(armed);
+  });
+
+  it('testTurnEndCloseSchedulesDefaultMinutes', async () => {
+    const { fake } = await startSession(3);
+    fake.endTurn('end_turn');
+    await settle();
+
+    expect(armedHandles(3 * 60_000).length).toBeGreaterThan(0);
+    expect(armedHandles(SIX_MIN_MS)).toHaveLength(0);
+  });
+
+  it('arms the close timer when the first turn ends before createSession registers the session', async () => {
+    await startSession(6, 5, { endTurnDuringStart: true });
+
+    expect(armedHandles(SIX_MIN_MS).length).toBeGreaterThan(0);
+  });
+
+  it('testSessionManagerReadsSixWhenUnset', async () => {
+    const { fake } = await startSession(undefined);
+    fake.endTurn('end_turn');
+    await settle();
+
+    expect(armedHandles(SIX_MIN_MS).length).toBeGreaterThan(0);
+  });
+
+  it('testTurnEndCloseSchedulesWaitMinutes', async () => {
+    const { fake } = await startSession(6);
+    // "still running" matches TURN_END_WAIT_MESSAGE_REGEX, anywhere in the text.
+    fake.push(chunk('The build is still running, and I will check on it.'));
+    await settle();
+    fake.endTurn('end_turn');
+    await settle();
+
+    expect(armedHandles(FORTY_FIVE_MIN_MS).length).toBeGreaterThan(0);
+  });
+
+  it('testAgentMessageRearmsTimer', async () => {
+    const { fake } = await startSession(6);
+    fake.push(chunk('Working on it'));
+    await settle();
+    const first = lastArmed(SIX_MIN_MS);
+
+    fake.push(chunk(' some more'));
+    await settle();
+
+    expect(clearSpy).toHaveBeenCalledWith(first);
+    expect(armedHandles(SIX_MIN_MS).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('testToolCallCancelsTimer', async () => {
+    const { fake } = await startSession(6);
+    fake.push(chunk('Done'));
+    await settle();
+    const armed = lastArmed(SIX_MIN_MS);
+
+    fake.push(toolCall);
+    await settle();
+
+    expect(clearSpy).toHaveBeenCalledWith(armed);
+  });
+
+  it('testThoughtChunkCancelsTimer', async () => {
+    const { fake } = await startSession(6);
+    fake.push(chunk('Done'));
+    await settle();
+    const armed = lastArmed(SIX_MIN_MS);
+
+    fake.push(thoughtChunk);
+    await settle();
+
+    expect(clearSpy).toHaveBeenCalledWith(armed);
+  });
+
+  it('testUsageUpdateDoesNotCancelCloseTimer', async () => {
+    const { fake } = await startSession(6);
+    fake.push(chunk('Done'));
+    await settle();
+    const armed = lastArmed(SIX_MIN_MS);
+
+    fake.push(usageUpdate);
+    await settle();
+
+    expect(clearSpy).not.toHaveBeenCalledWith(armed);
+  });
+
+  it('testEndTurnWithPendingPromptDoesNotArm', async () => {
+    const { mgr, fake, handle } = await startSession(6);
+    fake.control.hold = true;
+    void mgr.injectPrompt(handle.sessionId, 'first follow-up', 'webhook');
+    await settle();
+    // The first follow-up is in flight; a second one waits in the queue.
+    void mgr.injectPrompt(handle.sessionId, 'second follow-up', 'webhook');
+    await settle();
+    const armedBefore = armedHandles(SIX_MIN_MS).length;
+
+    fake.endTurn('end_turn');
+    await settle();
+
+    expect(armedHandles(SIX_MIN_MS).length).toBe(armedBefore);
+    fake.releaseHeld();
+  });
+
+  it('testNoArmFromChunkWhilePromptPending', async () => {
+    const { mgr, fake, handle } = await startSession(6);
+    fake.control.hold = true;
+    void mgr.injectPrompt(handle.sessionId, 'first follow-up', 'webhook');
+    await settle();
+    void mgr.injectPrompt(handle.sessionId, 'second follow-up', 'webhook');
+    await settle();
+    const armedBefore = armedHandles(SIX_MIN_MS).length;
+
+    fake.push(chunk('The agent is still talking'));
+    await settle();
+
+    expect(armedHandles(SIX_MIN_MS).length).toBe(armedBefore);
+    fake.releaseHeld();
+  });
+});
+
+describe('prompts cancel the close timer (papercuts W1 task 2.2, Requirements 1.8, 1.17)', () => {
+  it('testDeliveredPromptCancelsCloseTimer', async () => {
+    const { mgr, fake, handle } = await startSession(6);
+    // A message matching the wait regex arms 45 minutes. A delivered prompt clears the
+    // accumulated message, so the next turn end arms the default 6 minutes instead.
+    fake.push(chunk('Still running in the background'));
+    await settle();
+    await mgr.injectPrompt(handle.sessionId, 'follow-up', 'webhook');
+    await settle();
+    const sixBefore = armedHandles(SIX_MIN_MS).length;
+    const fortyFiveBefore = armedHandles(FORTY_FIVE_MIN_MS).length;
+
+    fake.endTurn('end_turn');
+    await settle();
+
+    expect(armedHandles(SIX_MIN_MS).length).toBe(sixBefore + 1);
+    expect(armedHandles(FORTY_FIVE_MIN_MS).length).toBe(fortyFiveBefore);
+  });
+
+  it('testPromptEnqueuedCancelsArmedCloseTimer', async () => {
+    const { mgr, fake, handle } = await startSession(6);
+    fake.push(chunk('Done'));
+    await settle();
+    const armed = lastArmed(SIX_MIN_MS);
+
+    void mgr.injectPrompt(handle.sessionId, 'new work', 'webhook');
+    await settle();
+
+    expect(clearSpy).toHaveBeenCalledWith(armed);
+  });
+
+  it('testResumePromptCancelsCloseTimer', async () => {
+    // A resumed session's turn queue carries the same enqueue wiring as a new one.
+    const fake = fakeAcp();
+    const mgr = createSessionManager({
+      db,
+      sessionFiles: sf,
+      log,
+      acpSpawner: () => fake.acp,
+      sessionTimeout: { inactivityMinutes: 5, maxLifetimeMinutes: 120, gracePeriodAfterMergeSeconds: 60, turnEndCloseMinutes: 6 },
+    });
+    const handle = await mgr.createSession('do the task');
+    await settle();
+    fake.push(chunk('Done'));
+    await settle();
+    const armed = lastArmed(SIX_MIN_MS);
+
+    // ROUTER_RESUME_PROMPT is enqueued with source 'router' on a shutdown-marked resume.
+    await handle.turnQueue.enqueue('resume prompt', 'router');
+    await settle();
+
+    expect(clearSpy).toHaveBeenCalledWith(armed);
+  });
+
+  it('testHungTurnWithQueuedPromptNeverCloses', async () => {
+    // Inactivity is set long so only the close timer is under test here (task 3.1 suspends inactivity).
+    const { mgr, fake, handle } = await startSession(6, 30);
+    // Agent message arms the timer at minute 0.
+    fake.push(chunk('Working through the task'));
+    await settle();
+    const armed = lastArmed(SIX_MIN_MS);
+
+    // At minute 2 a webhook prompt queues behind the busy turn.
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    fake.control.hold = true;
+    void mgr.injectPrompt(handle.sessionId, 'webhook comment', 'webhook');
+    await settle();
+    void mgr.injectPrompt(handle.sessionId, 'second webhook', 'webhook');
+    await settle();
+    expect(clearSpy).toHaveBeenCalledWith(armed);
+
+    // Minute 6 passes: the session is still running, not closed.
+    await vi.advanceTimersByTimeAsync(4 * 60_000 + 1);
+    expect(mgr.getActiveSession(handle.sessionId)).not.toBeNull();
+    fake.releaseHeld();
+  });
+});
