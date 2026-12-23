@@ -33,16 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 177. Handle `verified`, `unknown_session` and an unwired `verify` at fire time
-
-Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement task 6.1. Depends on item 176 (the fire handler).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 6.1
-- [ ] Complete · PR: —
-
----
-
 ### 178. Handle `prs_still_open`, `github_error` and the `completeSession` throws at fire time
 
 Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -434,6 +424,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 177. Handle `verified`, `unknown_session` and an unwired `verify` at fire time
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 6.1. Depends on item 176 (the fire handler).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 6.1
+- [x] Complete · PR: #255
+
+---
 
 ### 176. Fire the close timer
 
