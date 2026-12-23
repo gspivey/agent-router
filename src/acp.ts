@@ -39,6 +39,12 @@ export interface ACPClient {
   readonly sessionEnded: Promise<void>;
   close(): Promise<void>;
   kill(): Promise<void>;
+  /**
+   * Optional: register a handler called each time a `session/prompt` response
+   * arrives (a turn ended), with the response `stopReason` (`undefined` when
+   * absent). Handlers must not throw; they run inside the stdout reader.
+   */
+  onTurnEnd?(handler: (stopReason: string | undefined) => void): void;
 }
 
 /** JSON-RPC 2.0 request (client → agent) */
@@ -141,6 +147,17 @@ export function createACPClientFromStreams(
   let nextId = 1;
   const pending = new Map<number, PendingRequest>();
   const notificationQueue = new NotificationQueue();
+  const turnEndHandlers: Array<(stopReason: string | undefined) => void> = [];
+
+  /** Report a finished turn (a `session/prompt` response) to every onTurnEnd handler. */
+  function reportTurnEnd(result: unknown): void {
+    const res = result as Record<string, unknown> | null | undefined;
+    const raw = res?.['stopReason'];
+    const stopReason = typeof raw === 'string' ? raw : undefined;
+    for (const handler of turnEndHandlers) {
+      handler(stopReason);
+    }
+  }
 
   // --- stderr line capture ---
   if (options?.stderr) {
@@ -326,7 +343,7 @@ export function createACPClientFromStreams(
         },
       };
       pending.set(promptId, {
-        resolve: () => {},
+        resolve: (result: unknown) => reportTurnEnd(result),
         reject: () => {},
       });
       stdin.write(JSON.stringify(promptReq) + '\n');
@@ -347,10 +364,15 @@ export function createACPClientFromStreams(
     },
 
     async sendPrompt(prompt: string): Promise<void> {
-      await sendRequest('session/prompt', {
+      const result = await sendRequest('session/prompt', {
         sessionId: acpSessionId,
         prompt: [{ type: 'text', text: prompt }],
       });
+      reportTurnEnd(result);
+    },
+
+    onTurnEnd(handler: (stopReason: string | undefined) => void): void {
+      turnEndHandlers.push(handler);
     },
 
     cancel(): void {

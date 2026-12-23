@@ -446,6 +446,76 @@ function createSessionRegistry(): SessionRegistry {
 // Notification → StreamEntry translation
 // ---------------------------------------------------------------------------
 
+/** Minutes after a turn ends without a report before the close timer fires, when unconfigured. */
+export const TURN_END_CLOSE_DEFAULT_MINUTES = 6;
+
+/** The notification categories the turn-end, resend and quiet-time logic depend on (C1). */
+export type NotificationCategory = 'agent_message' | 'tool_call' | 'agent_activity' | 'usage';
+
+export interface NotificationClassification {
+  readonly category: NotificationCategory;
+  /** Agent message text (agent_message only). */
+  readonly text?: string;
+  /** True when a quota/status_update meter reports `exceeded` (usage only). */
+  readonly quotaExceeded?: boolean;
+}
+
+const TOOL_CALL_TYPES: ReadonlySet<string> = new Set(['tool_call', 'mcp_call', 'tool_result', 'tool_call_update']);
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : undefined;
+}
+
+function hasExceededMeter(params: Record<string, unknown>): boolean {
+  const pools = params['pools'];
+  if (!Array.isArray(pools)) return false;
+  return pools.some((pool: unknown) => {
+    const meters = asRecord(pool)?.['meters'];
+    return Array.isArray(meters) && meters.some((meter: unknown) => asRecord(meter)?.['status'] === 'exceeded');
+  });
+}
+
+/**
+ * Pure classifier: maps one ACP notification to a category (design C1 table).
+ * Unlisted notifications default to agent activity, so a live turn is never
+ * treated as quiet because its shape is unknown.
+ */
+export function classifyNotification(notification: ACPNotification): NotificationClassification {
+  const params = asRecord(notification.params);
+
+  if (notification.method === 'session/update') {
+    const update = asRecord(params?.['update']);
+    const kind = update?.['sessionUpdate'];
+    if (kind === 'agent_message_chunk') {
+      const text = asRecord(update?.['content'])?.['text'];
+      return { category: 'agent_message', text: typeof text === 'string' ? text : '' };
+    }
+    if (kind === 'tool_call' || kind === 'tool_call_update') {
+      return { category: 'tool_call' };
+    }
+    // agent_thought_chunk and any unknown session/update kind
+    return { category: 'agent_activity' };
+  }
+
+  const type = typeof params?.['type'] === 'string' ? params['type'] : undefined;
+
+  if (notification.method === 'quota/status_update' || type === 'quota/status_update') {
+    return { category: 'usage', quotaExceeded: params !== undefined && hasExceededMeter(params) };
+  }
+  if (notification.method === '_kiro.dev/metadata' || type === '_kiro.dev/metadata') {
+    return { category: 'usage' };
+  }
+  if (type === 'agent_message') {
+    const content = params?.['content'];
+    return { category: 'agent_message', text: typeof content === 'string' ? content : '' };
+  }
+  if (type !== undefined && TOOL_CALL_TYPES.has(type)) {
+    return { category: 'tool_call' };
+  }
+  // session/request_permission, other _kiro.dev/* and anything unlisted
+  return { category: 'agent_activity' };
+}
+
 function translateNotification(notification: ACPNotification): StreamEntry {
   const params = notification.params as Record<string, unknown> | undefined;
   const type = (params?.['type'] as string | undefined) ?? notification.method;
