@@ -33,16 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 168. Pacing helpers and `pacing` config block
-
-Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement tasks 7.1, 7.2. Depends on item 167 (config and adapter map land first).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · tasks 7.1, 7.2
-- [ ] Complete · PR: —
-
----
-
 ### 169. Pacing hold for continuous runs and `held_pacing` in `ls`
 
 Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -524,6 +514,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 168. Pacing helpers and `pacing` config block
+
+Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 7.1, 7.2. Depends on item 167 (config and adapter map land first).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · tasks 7.1, 7.2
+- [x] Complete · PR: #246
+
+---
 
 ### 167. Adapter in session metadata, resume by name, and the `useWorkerUid` refusal
 
