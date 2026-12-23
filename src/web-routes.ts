@@ -27,7 +27,7 @@ function errorEnvelope(code: string, message: string, details?: unknown): { erro
 
 // --- Pure helpers (exported for testing) ---
 
-const VALID_STATUSES = new Set(['active', 'completed', 'abandoned', 'failed']);
+const VALID_STATUSES = new Set(['active', 'completed', 'abandoned', 'failed', 'blocked']);
 
 export function validateStatus(value: string): value is SessionMeta['status'] {
   return VALID_STATUSES.has(value);

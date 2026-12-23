@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { Database } from './db.js';
 import type { Logger } from './log.js';
-import type { SessionFiles, SessionPaths, PromptSource, StreamEntry, SessionMeta } from './session-files.js';
+import type { SessionFiles, SessionPaths, PromptSource, StreamEntry, SessionMeta, BlockedMeta } from './session-files.js';
 import type { EventQueue } from './queue.js';
 import { createEventQueue } from './queue.js';
 import type { ACPClient, ACPNotification, McpServerEntry } from './acp.js';
@@ -330,6 +330,14 @@ export interface ResendProbeState {
   resent: boolean;
   /** Whether the enqueued resend has been delivered to the agent. */
   resendDelivered: boolean;
+}
+
+/**
+ * End a session as `blocked` (papercuts W2 design C2). A narrow interface, not a member of
+ * SessionManager: a required member there would break every typed SessionManager test double.
+ */
+export interface SessionBlocker {
+  blockSession(sessionId: string, blocked: BlockedMeta): Promise<void>;
 }
 
 export interface SessionManager {
@@ -799,7 +807,7 @@ export function createSessionManager(deps: {
    * so a hook installation failure never prevents a session from starting.
    */
   installHooksForSession?: (sessionId: string) => Promise<void>;
-}): SessionManager {
+}): SessionManager & SessionBlocker {
   const { db, sessionFiles, acpSpawner, adapterNameFor, log } = deps;
   const github = deps.github;
   const verify = deps.verify;
@@ -1223,6 +1231,9 @@ export function createSessionManager(deps: {
     if (state.turnEndCloseTimer !== undefined) return;
     // Suspended while a resend probe is armed too (papercuts W1 task 10.1, requirement 3.9).
     if (state.resendProbe?.isActive === true) return;
+    // Suspended during the grace period after a terminal end (design C2): a short inactivity
+    // timer would otherwise fire inside it and end the session a second time.
+    if (state.graceTimer !== undefined) return;
 
     if (state.inactivityTimer !== undefined) {
       clearTimeout(state.inactivityTimer);
@@ -2083,6 +2094,53 @@ export function createSessionManager(deps: {
    * Set up an absolute max-lifetime timer for a session.
    * On expiry, SIGTERM → 5s → SIGKILL regardless of activity.
    */
+  /** Meta status of a session, or undefined when its meta cannot be read. */
+  function metaStatusOf(sessionId: string): string | undefined {
+    try {
+      return sessionFiles.readMeta(sessionId).status;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Start the grace period after a session reached a terminal status (design C2): once it
+   * expires, the agent process is killed. Shared by completeSession and blockSession. Clears the
+   * max-lifetime timer, so a cap that expires inside the grace period cannot end the session a
+   * second time with its own reason.
+   */
+  function startGraceKill(sessionId: string, handle: SessionHandle): void {
+    const state = getOrCreateState(sessionId);
+    if (state.lifetimeTimer !== undefined) {
+      clearTimeout(state.lifetimeTimer);
+      state.lifetimeTimer = undefined;
+    }
+
+    const graceTimer = setTimeout(() => {
+      state.graceTimer = undefined;
+      if (!registry.has(sessionId)) return;
+
+      log.info('Grace period expired, terminating session', { sessionId });
+
+      // Remove from registry before kill to prevent monitorSubprocessExit from overwriting
+      const graceReason = (() => {
+        try { return sessionFiles.readMeta(sessionId).termination_reason ?? 'unknown'; } catch { return 'unknown'; }
+      })();
+      fireOnSessionEnded(sessionId, handle.repo ?? undefined, graceReason);
+      registry.remove(sessionId);
+      clearSessionTimers(sessionId);
+      removeSessionWorktree(sessionId);
+      sessionStates.delete(sessionId);
+
+      handle.acp.kill().catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        log.error('Failed to kill session after grace period', { sessionId, error: msg });
+      });
+    }, gracePeriodMs);
+
+    state.graceTimer = graceTimer;
+  }
+
   function enforceMaxLifetime(sessionId: string, acp: ACPClient): void {
     const state = getOrCreateState(sessionId);
     const timer = setTimeout(() => {
@@ -2137,7 +2195,7 @@ export function createSessionManager(deps: {
     state.lifetimeTimer = timer;
   }
 
-  const manager: SessionManager = {
+  const manager: SessionManager & SessionBlocker = {
     async createSession(originalPrompt: string, repo?: string, readRepos?: string[]): Promise<SessionHandle> {
       // Agent process isolation (FR-4.6): refuse concurrent cross-project
       // sessions when useWorkerUid is on. The `force` flag does NOT bypass this.
@@ -2455,6 +2513,12 @@ export function createSessionManager(deps: {
       if (handle === undefined) {
         throw new Error(`No active session found: ${sessionId}`);
       }
+      // A blocked session keeps its registry entry through its grace period. Rejecting here keeps
+      // a second notification and a second grace timer from starting (design C2). Only `blocked`
+      // is guarded: a verifier-confirmed merge writes terminal meta before it calls completeSession.
+      if (metaStatusOf(sessionId) === 'blocked') {
+        throw new Error(`Session ${sessionId} already ended blocked`);
+      }
 
       // Delegate terminal-state authority to the centralized verifier when
       // wired. The verifier queries GitHub for each registered PR and writes
@@ -2541,29 +2605,60 @@ export function createSessionManager(deps: {
       });
 
       // Start grace period timer — after it expires, kill the subprocess cleanly
-      const graceTimer = setTimeout(() => {
-        state.graceTimer = undefined;
-        if (!registry.has(sessionId)) return;
+      startGraceKill(sessionId, handle);
+    },
 
-        log.info('Grace period expired, terminating session', { sessionId });
+    async blockSession(sessionId: string, blocked: BlockedMeta): Promise<void> {
+      const handle = registry.get(sessionId);
+      if (handle === undefined) {
+        throw new Error(`No active session found: ${sessionId}`);
+      }
+      if (sessionFiles.readMeta(sessionId).status !== 'active') {
+        throw new Error(`Session ${sessionId} is not active`);
+      }
 
-        // Remove from registry before kill to prevent monitorSubprocessExit from overwriting
-        const graceReason = (() => {
-          try { return sessionFiles.readMeta(sessionId).termination_reason ?? 'unknown'; } catch { return 'unknown'; }
-        })();
-        fireOnSessionEnded(sessionId, handle.repo ?? undefined, graceReason);
-        registry.remove(sessionId);
-        clearSessionTimers(sessionId);
-        removeSessionWorktree(sessionId);
-        sessionStates.delete(sessionId);
+      // Same end sequence as completeSession: completion flag, pending wakes, stream entry before
+      // terminal meta, reaper and onSessionEnd, then the grace-period kill.
+      getOrCreateState(sessionId).completionFlag = true;
+      clearPendingWakesForSession(sessionId);
 
-        handle.acp.kill().catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          log.error('Failed to kill session after grace period', { sessionId, error: msg });
+      try {
+        sessionFiles.appendStream(sessionId, {
+          ts: new Date().toISOString(),
+          source: 'router',
+          type: 'session_ended',
+          reason: 'blocked',
         });
-      }, gracePeriodMs);
+      } catch {
+        // Best effort
+      }
 
-      state.graceTimer = graceTimer;
+      sessionFiles.updateMeta(sessionId, {
+        status: 'blocked',
+        completed_at: Math.floor(Date.now() / 1000),
+        termination_reason: 'blocked',
+        blocked,
+      });
+
+      markTerminalAndNotifyReaper(sessionId);
+      onSessionEnd?.(sessionId);
+
+      const state = getOrCreateState(sessionId);
+      if (state.inactivityTimer !== undefined) {
+        clearTimeout(state.inactivityTimer);
+        state.inactivityTimer = undefined;
+      }
+      disarmTurnEndCloseTimer(sessionId);
+      stopResendProbe(sessionId);
+
+      log.info('Session blocked, starting grace period', {
+        sessionId,
+        item: blocked.item,
+        reasonCode: blocked.reason_code,
+        gracePeriodSeconds: timeout.gracePeriodAfterMergeSeconds,
+      });
+
+      startGraceKill(sessionId, handle);
     },
 
     async terminateSession(sessionId: string, reason: 'terminated_cli' | 'terminated_web' | 'killed_by_operator' = 'terminated_cli', actor: string = 'local'): Promise<void> {
