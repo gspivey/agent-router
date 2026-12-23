@@ -129,7 +129,7 @@ Rules for every task:
     - _Requirements: 3.1, 3.6, 3.7, 3.9_
 
 - [ ] 11. Clean up the resend probe on every end path (C3)
-  - [ ] 11.1 Clear the probe timers on every end path and guard completion (C3)
+  - [x] 11.1 Clear the probe timers on every end path and guard completion (C3)
     - Clear the probe timers in `clearSessionTimers` (`src/session-mgr.ts:803-819`), in the `shutdown` timer loop (`src/session-mgr.ts:1756-1760`) and in `completeSession` (`src/session-mgr.ts:1416`), which cover terminate, kill, max lifetime, subprocess exit, shutdown and completion; and do not arm a probe while the session is completing (`state.completionFlag` set or `state.graceTimer !== undefined`), because a prompt delivered during the grace period would otherwise leave a probe and a suspended inactivity timer on a session that is about to leave the registry.
     - Tests: `test/tier1/session-mgr-resend.test.ts`: `testKillWithArmedProbeClearsIt`, `testShutdownClearsResendProbe`, `testCompleteSessionClearsResendProbe`, `testProbeNotArmedWhileCompleting`
     - Depends on: 10.1
