@@ -469,7 +469,9 @@ function translateNotification(notification: ACPNotification): StreamEntry {
 export function createSessionManager(deps: {
   db: Database;
   sessionFiles: SessionFiles;
-  acpSpawner: (sessionId: string, repo?: string, isolation?: IsolationSpawnInfo) => ACPClient;
+  acpSpawner: (sessionId: string, repo?: string, isolation?: IsolationSpawnInfo, adapterName?: string) => ACPClient;
+  /** Name of the adapter that will spawn a session for this repo (written to meta.adapter). */
+  adapterNameFor?: (repo: string | undefined) => string;
   log: Logger;
   sessionTimeout?: SessionTimeoutConfig;
   /** Seconds to wait for busy sessions during shutdown (default 60). */
@@ -533,7 +535,7 @@ export function createSessionManager(deps: {
    */
   installHooksForSession?: (sessionId: string) => Promise<void>;
 }): SessionManager {
-  const { db, sessionFiles, acpSpawner, log } = deps;
+  const { db, sessionFiles, acpSpawner, adapterNameFor, log } = deps;
   const github = deps.github;
   const verify = deps.verify;
   const onSessionEnd = deps.onSessionEnd;
@@ -1214,17 +1216,29 @@ export function createSessionManager(deps: {
       }
       sessionLog.info('Session files created');
 
+      // Record which adapter spawns this session, before the spawn, so a resume
+      // rebuilds the same adapter even if the repo's config changes later.
+      const adapterName = adapterNameFor?.(repo);
+      if (adapterName !== undefined) {
+        sessionFiles.updateMeta(sessionId, { adapter: adapterName });
+      }
+
       // 2. Spawn ACP client. Pass the bound repo so the spawner can inject the
       //    repo-specific GitHub token as GITHUB_TOKEN into the child env.
       //    Always generate a per-session capability token for the agent socket
       //    (available in both modes; agent process isolation FR-4.4/FR-4.5).
       const capToken = crypto.randomUUID().replace(/-/g, '');
       capTokens.set(sessionId, capToken);
-      const acp = acpSpawner(sessionId, repo, {
-        useWorkerUid,
-        capToken,
-        agentSocketPath: agentSocketPath ?? '',
-      });
+      const acp = acpSpawner(
+        sessionId,
+        repo,
+        {
+          useWorkerUid,
+          capToken,
+          agentSocketPath: agentSocketPath ?? '',
+        },
+        adapterName,
+      );
 
       // 3. Initialize ACP handshake
       await acp.initialize();
@@ -1680,11 +1694,16 @@ export function createSessionManager(deps: {
           guardConcurrentProjectConflict(meta.repo);
           const capToken = crypto.randomUUID().replace(/-/g, '');
           capTokens.set(sessionId, capToken);
-          const acp = acpSpawner(sessionId, meta.repo, {
-            useWorkerUid,
-            capToken,
-            agentSocketPath: agentSocketPath ?? '',
-          });
+          const acp = acpSpawner(
+            sessionId,
+            meta.repo,
+            {
+              useWorkerUid,
+              capToken,
+              agentSocketPath: agentSocketPath ?? '',
+            },
+            meta.adapter,
+          );
           await acp.initialize();
           await acp.loadSession(kiroSessionId, mcpServersForSession(sessionId, capToken));
 

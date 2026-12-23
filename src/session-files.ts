@@ -31,6 +31,8 @@ export interface SessionMeta {
     | 'terminated_by_restart'
     | 'no_work_available';
   kiro_session_id?: string;
+  /** Adapter_Name of the adapter that spawned the session (e.g. `kiro`, `opencode`). */
+  adapter?: string;
   /**
    * Unix seconds stamped by a clean daemon shutdown that left this session
    * resumable (status stays `active`). `null` after resumeSessions() clears it.

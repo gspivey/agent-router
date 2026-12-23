@@ -26,7 +26,7 @@ import { createGitHubClient, createTokenResolver, resolveSessionTokenEnv } from 
 import { createDaemonTokenStore } from './daemon-token.js';
 import { createVerifier } from './verify-session.js';
 import { createKiroAdapter } from './adapters/kiro.js';
-import { buildAdapterMap } from './adapter-map.js';
+import { buildAdapterMap, refuseWorkerUid, resolveAdapterByName } from './adapter-map.js';
 import { evaluateWakePolicy } from './router.js';
 import {
   composeCheckRunPrompt,
@@ -774,7 +774,14 @@ async function main(): Promise<void> {
     extraEnv: mcpExtraEnv,
     useWorkerUid: config.useWorkerUid ?? false,
     agentSocketPath,
-    acpSpawner: (sessionId: string, repo?: string, isolation?: import('./session-mgr.js').IsolationSpawnInfo) => {
+    adapterNameFor: (repo: string | undefined) =>
+      (repo ? (adapterMapHolder.current.get(repo) ?? adapter) : adapter).name,
+    acpSpawner: (
+      sessionId: string,
+      repo?: string,
+      isolation?: import('./session-mgr.js').IsolationSpawnInfo,
+      adapterName?: string,
+    ) => {
       const tokenEnv = resolveSessionTokenEnv(repo, tokenResolver);
       if (repo !== undefined && tokenEnv['GITHUB_TOKEN'] === undefined) {
         log.warn('No GitHub token resolved for session repo; child inherits daemon env', { repo });
@@ -802,14 +809,16 @@ async function main(): Promise<void> {
         log.warn('useWorkerUid: removing GITHUB_TOKEN from agent child env', { repo });
         delete env['GITHUB_TOKEN'];
       }
-      const adapterForRepo = repo ? (adapterMapHolder.current.get(repo) ?? adapter) : adapter;
-      // Agent process isolation (FR-2.3): the claude-code adapter has no sudo
-      // uid-drop path, so running it under useWorkerUid would silently execute
-      // as the daemon user with no isolation. Refuse the session loudly.
-      if (useWorker && adapterForRepo.name === 'claude-code') {
-        log.error('useWorkerUid not supported for claude-code adapter — refusing session', { repo });
-        throw new Error('useWorkerUid not supported for claude-code adapter');
-      }
+      const repoAdapter = repo ? adapterMapHolder.current.get(repo) : undefined;
+      // A session that recorded its adapter (meta.adapter) is rebuilt with that
+      // adapter; a session without one resolves by repo as before.
+      const adapterForRepo =
+        adapterName !== undefined
+          ? resolveAdapterByName(adapterName, repoAdapter, adapter, log, sessionId)
+          : (repoAdapter ?? adapter);
+      // Agent process isolation (FR-2.3, 3.10): claude-code and opencode have no
+      // uid-drop path, so useWorkerUid would silently run them as the daemon user.
+      refuseWorkerUid(adapterForRepo, useWorker, repo, log);
       return adapterForRepo.spawn({
         sessionId,
         env,

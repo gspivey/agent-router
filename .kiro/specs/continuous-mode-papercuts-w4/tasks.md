@@ -78,19 +78,19 @@ Rules for every task:
     - Depends on: 4.1, 5.1
     - _Requirements: 3.6, 3.7, 3.8, 3.9, 7.2_
 
-- [ ] 6. Adapter in session metadata (C5, C4)
-  - [ ] 6.1 Write `meta.adapter` for every session and pass it on resume (C5)
+- [x] 6. Adapter in session metadata (C5, C4)
+  - [x] 6.1 Write `meta.adapter` for every session and pass it on resume (C5)
     - Add `adapter?: string` to `SessionMeta` (`src/session-files.ts:13`). In `createSessionManager` deps (`src/session-mgr.ts`), add `adapterNameFor?: (repo: string | undefined) => string` and widen the `acpSpawner` type with a fourth optional parameter `adapterName?: string`. In `createSession`, compute `adapterName = adapterNameFor?.(repo)`, write it with `sessionFiles.updateMeta(sessionId, { adapter: adapterName })` when defined (after the `updateMeta` call at `src/session-mgr.ts:1195` and before `acpSpawner`; the `kiro_session_id` `updateMeta` at `:1244` stays after it), and pass it as the fourth argument; in `resumeSessions`, pass `meta.adapter` as the fourth argument. Verify A3 and A4 first. The test uses a fake `acpSpawner` that records its arguments: a created session with `adapterNameFor` returning `opencode` has `meta.adapter` `opencode` and the spawner saw `opencode`; with `adapterNameFor` unwired there is no `meta.adapter` and the spawner saw `undefined`; a resumed session with `meta.adapter` `kiro` passes `kiro`; one without passes `undefined`.
     - Creates: `test/tier1/session-adapter-meta.test.ts`
     - New names: `adapter`, `adapterNameFor`, `adapterName`
     - Depends on: 5.2
     - _Requirements: 4.1, 4.2, 4.3, 4.4, 4.5, 4.8_
-  - [ ] 6.2 Resolve the adapter by name and wire `src/index.ts` (C4, C5)
+  - [x] 6.2 Resolve the adapter by name and wire `src/index.ts` (C4, C5)
     - In `src/adapter-map.ts`, add `resolveAdapterByName(adapterName, repoAdapter, defaultAdapter, log, sessionId): AgentAdapter` with the table of design C4 (the `claude-code` row logs `resumed claude-code session rebuilt with the default model` with `{ sessionId }` unless the repo entry is already `claude-code`) (`claude-code` uses the `createClaudeCodeAdapter` import that task 5.2 already placed in `src/adapter-map.ts`). In `src/index.ts`, pass `adapterNameFor: (repo) => (repo ? adapterMapHolder.current.get(repo) ?? adapter : adapter).name` to `createSessionManager`, add the `adapterName` parameter to the `acpSpawner` lambda (`src/index.ts:803`), and make `adapterForRepo` (`src/index.ts:831`) call `resolveAdapterByName` when `adapterName` is defined and use the existing repo lookup otherwise. Verify A3 first. Extend `test/tier1/adapter-map-opencode.test.ts` with `resolveAdapterByName`: matching repo entry returned, `kiro` gives the default adapter, `claude-code` gives an adapter named `claude-code` and logs the default-model warning with the session id (no warning when the repo entry is `claude-code`), `opencode` with no matching repo entry throws `adapter "opencode" cannot be rebuilt`, an unknown name throws. Extend `test/tier1/session-adapter-meta.test.ts` with a resume case whose fake `acpSpawner` calls `resolveAdapterByName` with the session's `meta.adapter` `opencode` and a `kiro` repo entry: the session ends `abandoned` with `termination_reason` `terminated_by_restart` and its session directory still exists (this test does not compile before this sub-task, because `resolveAdapterByName` does not exist yet).
     - New names: `resolveAdapterByName`
     - Depends on: 6.1
     - _Requirements: 4.6, 4.7, 4.8_
-  - [ ] 6.3 Refuse `useWorkerUid` for an opencode session at spawn time (C4)
+  - [x] 6.3 Refuse `useWorkerUid` for an opencode session at spawn time (C4)
     - In `src/adapter-map.ts` add `refuseWorkerUid(adapter, useWorkerUid, repo, log): void` of design C4. In `src/index.ts` replace the inline `claude-code` check in the `acpSpawner` lambda (`src/index.ts:832-838`) with a call of `refuseWorkerUid(adapter, useWorkerUid, repo, log)` passing `adapterForRepo`, `useWorker`, `repo` and `log`; the `claude-code` message and `log.error` text stay identical. Verify A3 first. The test (in `test/tier1/adapter-map-opencode.test.ts`) asserts: an `opencode` adapter with `useWorkerUid` true throws `useWorkerUid not supported for opencode adapter` and logs an error; a `claude-code` adapter with `useWorkerUid` true throws the existing `useWorkerUid not supported for claude-code adapter`; any adapter with `useWorkerUid` false, and a `kiro` adapter with it true, return without throwing.
     - New names: `refuseWorkerUid`
     - Depends on: 6.2

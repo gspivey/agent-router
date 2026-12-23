@@ -33,16 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 167. Adapter in session metadata, resume by name, and the `useWorkerUid` refusal
-
-Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement tasks 6.1, 6.2, 6.3. Depends on item 166 (adapter map).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · tasks 6.1, 6.2, 6.3
-- [ ] Complete · PR: —
-
----
-
 ### 168. Pacing helpers and `pacing` config block
 
 Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -534,6 +524,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 167. Adapter in session metadata, resume by name, and the `useWorkerUid` refusal
+
+Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 6.1, 6.2, 6.3. Depends on item 166 (adapter map).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · tasks 6.1, 6.2, 6.3
+- [x] Complete · PR: #245
+
+---
 
 ### 166. Opencode config and adapter map
 
