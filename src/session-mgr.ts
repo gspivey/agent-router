@@ -466,6 +466,14 @@ function translateNotification(notification: ACPNotification): StreamEntry {
 // createSessionManager
 // ---------------------------------------------------------------------------
 
+/** A session whose createSession has not settled yet (papercuts W4 C8). */
+interface StartingSession {
+  repo: string | undefined;
+  acp: ACPClient;
+  /** Set by abortStartingSessions (task 10.1) before it kills the client. */
+  aborted?: boolean;
+}
+
 export function createSessionManager(deps: {
   db: Database;
   sessionFiles: SessionFiles;
@@ -557,6 +565,8 @@ export function createSessionManager(deps: {
   const maxLifetimeMs = timeout.maxLifetimeMinutes * 60 * 1000;
   const gracePeriodMs = timeout.gracePeriodAfterMergeSeconds * 1000;
   const registry = createSessionRegistry();
+  // Sessions whose createSession has not settled: counted by hasActiveSessionForRepo.
+  const startingSessions = new Map<string, StartingSession>();
 
   /**
    * Fire the `onSessionEnded` callback just before removing from the registry.
@@ -799,6 +809,54 @@ export function createSessionManager(deps: {
     // Agent process isolation (FR-4.7): forget cap token, drop worker-session
     // membership, and reap stray agentworker processes if this was the last one.
     cleanupIsolationState(sessionId);
+  }
+
+  /**
+   * End a session whose start failed between acpSpawner returning and
+   * registry.add (Requirement 8.5). Kills the client when there is one, then
+   * writes the same failed-end records as a subprocess exit. Skipped entirely
+   * when the starting entry is already marked aborted, which keeps
+   * abortStartingSessions the only writer for that session. Never throws.
+   */
+  async function endFailedStart(sessionId: string, entry: StartingSession | undefined): Promise<void> {
+    if (entry?.aborted === true) return;
+    if (entry !== undefined) {
+      try {
+        await entry.acp.kill();
+      } catch (err: unknown) {
+        log.error('Failed to kill client after failed start', {
+          sessionId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    try {
+      sessionFiles.appendStream(sessionId, {
+        ts: new Date().toISOString(),
+        source: 'router',
+        type: 'session_ended',
+        reason: 'failed',
+      });
+      sessionFiles.updateMeta(sessionId, {
+        status: 'failed',
+        completed_at: Math.floor(Date.now() / 1000),
+        termination_reason: 'failed',
+      });
+    } catch (err: unknown) {
+      log.error('Failed to write failed-start meta', {
+        sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    try {
+      markTerminalAndNotifyReaper(sessionId);
+      removeSessionWorktree(sessionId);
+    } catch (err: unknown) {
+      log.error('Failed to clean up after failed start', {
+        sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   /** Clear all timers for a session. */
@@ -1229,55 +1287,66 @@ export function createSessionManager(deps: {
       //    (available in both modes; agent process isolation FR-4.4/FR-4.5).
       const capToken = crypto.randomUUID().replace(/-/g, '');
       capTokens.set(sessionId, capToken);
-      const acp = acpSpawner(
-        sessionId,
-        repo,
-        {
-          useWorkerUid,
-          capToken,
-          agentSocketPath: agentSocketPath ?? '',
-        },
-        adapterName,
-      );
+      let acp: ACPClient;
+      let handle: SessionHandle;
+      try {
+        acp = acpSpawner(
+          sessionId,
+          repo,
+          {
+            useWorkerUid,
+            capToken,
+            agentSocketPath: agentSocketPath ?? '',
+          },
+          adapterName,
+        );
+        // Count the session as starting until createSession settles (Requirement 8.1, 8.2).
+        startingSessions.set(sessionId, { repo, acp });
 
-      // 3. Initialize ACP handshake
-      await acp.initialize();
-      sessionLog.info('ACP initialized');
+        // 3. Initialize ACP handshake
+        await acp.initialize();
+        sessionLog.info('ACP initialized');
 
-      // 4. Create ACP session and send initial prompt immediately
-      //    Kiro exits if no prompt arrives shortly after session/new,
-      //    so we pipeline both requests to prevent a gap.
-      const acpSessionId = await acp.newSessionWithPrompt(
-        process.cwd(),
-        originalPrompt,
-        mcpServersForSession(sessionId, capToken),
-      );
-      sessionLog.info('ACP session created with prompt', { acpSessionId });
+        // 4. Create ACP session and send initial prompt immediately
+        //    Kiro exits if no prompt arrives shortly after session/new,
+        //    so we pipeline both requests to prevent a gap.
+        const acpSessionId = await acp.newSessionWithPrompt(
+          process.cwd(),
+          originalPrompt,
+          mcpServersForSession(sessionId, capToken),
+        );
+        sessionLog.info('ACP session created with prompt', { acpSessionId });
 
-      // Persist kiro_session_id for session resumption across daemon restarts
-      sessionFiles.updateMeta(sessionId, { kiro_session_id: acpSessionId });
+        // Persist kiro_session_id for session resumption across daemon restarts
+        sessionFiles.updateMeta(sessionId, { kiro_session_id: acpSessionId });
 
-      // 6. Create per-session event queue + worker
-      const eventQueue = createEventQueue();
+        // 6. Create per-session event queue + worker
+        const eventQueue = createEventQueue();
 
-      // 6b. Create per-session turn queue for serialized prompt delivery
-      const turnQueue = createTurnQueue(acp, sessionFiles, sessionId, log);
+        // 6b. Create per-session turn queue for serialized prompt delivery
+        const turnQueue = createTurnQueue(acp, sessionFiles, sessionId, log);
 
-      // 5. Build handle
-      const handle: SessionHandle = {
-        sessionId,
-        repo,
-        paths,
-        acp,
-        eventQueue,
-        turnQueue,
-        kiroPid: 0, // Will be set if available; subprocess PID is internal to ACPClient
-        boundProject,
-        boundProjectRepos,
-      };
+        // 5. Build handle
+        handle = {
+          sessionId,
+          repo,
+          paths,
+          acp,
+          eventQueue,
+          turnQueue,
+          kiroPid: 0, // Will be set if available; subprocess PID is internal to ACPClient
+          boundProject,
+          boundProjectRepos,
+        };
 
-      // 6. Insert into registry
-      registry.add(handle);
+        // 6. Insert into registry
+        registry.add(handle);
+      } catch (err: unknown) {
+        await endFailedStart(sessionId, startingSessions.get(sessionId));
+        throw err;
+      } finally {
+        startingSessions.delete(sessionId);
+      }
 
       // Track worker sessions for the pkill guard (FR-4.7).
       if (useWorkerUid) {
@@ -1656,7 +1725,11 @@ export function createSessionManager(deps: {
     },
 
     hasActiveSessionForRepo(repo: string): boolean {
-      return registry.list().some((h) => h.repo === repo);
+      if (registry.list().some((h) => h.repo === repo)) return true;
+      for (const entry of startingSessions.values()) {
+        if (entry.repo === repo) return true;
+      }
+      return false;
     },
 
     async resumeSessions(): Promise<{ resumed: number; terminated: number }> {
