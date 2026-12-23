@@ -33,16 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 180. Extend `prompt` CLI command with session ID prefix resolution
-
-Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement tasks 9.1, 9.2. No code dependency on the earlier items; it follows item 179 in build order.
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · tasks 9.1, 9.2
-- [ ] Complete · PR: —
-
----
-
 ### 181. Arm the resend probe when the queue delivers the prompt
 
 Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -404,6 +394,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 180. Extend `prompt` CLI command with session ID prefix resolution
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 9.1, 9.2. No code dependency on the earlier items; it follows item 179 in build order.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · tasks 9.1, 9.2
+- [x] Complete · PR: #258
+
+---
 
 ### 179. Retry turn-end closes in the runner and verify the scenario
 
