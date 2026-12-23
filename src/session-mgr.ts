@@ -1112,6 +1112,8 @@ export function createSessionManager(deps: {
       clearTimeout(state.graceTimer);
       state.graceTimer = undefined;
     }
+    // Every end path clears the resend probe too (papercuts W1 task 11.1, requirement 3.10).
+    stopResendProbe(sessionId);
   }
 
   /** Reset the inactivity timer for a session (called on every notification). */
@@ -2280,6 +2282,9 @@ export function createSessionManager(deps: {
       // would otherwise re-arm it and call completeSession a second time. Cleared without
       // resuming the inactivity timer, which the grace timer replaces.
       disarmTurnEndCloseTimer(sessionId);
+      // The resend probe ends with completion too: a probe left armed would resend into a session
+      // that is leaving the registry (papercuts W1 task 11.1, requirement 3.10).
+      stopResendProbe(sessionId);
 
       log.info('Session auto-completed, starting grace period', {
         sessionId,
@@ -2570,6 +2575,7 @@ export function createSessionManager(deps: {
         if (state.turnEndCloseTimer !== undefined) clearTimeout(state.turnEndCloseTimer);
         if (state.lifetimeTimer !== undefined) clearTimeout(state.lifetimeTimer);
         if (state.graceTimer !== undefined) clearTimeout(state.graceTimer);
+        if (state.resendProbeTimer !== undefined) clearTimeout(state.resendProbeTimer);
       }
       sessionStates.clear();
 

@@ -384,3 +384,60 @@ describe('the resume prompt arms the probe (Requirement 3.7, Q8)', () => {
     await mgr.shutdown();
   });
 });
+
+describe('every end path clears the probe and no probe arms while completing (papercuts W1 task 11.1, Requirements 3.10, 1.7)', () => {
+  it('testKillWithArmedProbeClearsIt', async () => {
+    const { mgr, handle } = await startSession();
+    await mgr.injectPrompt(handle.sessionId, 'retry me', 'router');
+    await settle();
+    const probe = lastArmed(PROBE_MS);
+    const inactivityBefore = armedHandles(INACTIVITY_MS).length;
+
+    await mgr.terminateSession(handle.sessionId, 'killed_by_operator');
+
+    expect(wasCleared(probe)).toBe(true);
+    // A probe that was cleared must not resume the inactivity timer after the kill.
+    await vi.advanceTimersByTimeAsync(PROBE_MS);
+    expect(armedHandles(INACTIVITY_MS).length).toBe(inactivityBefore);
+  });
+
+  it('testShutdownClearsResendProbe', async () => {
+    const { mgr, handle } = await startSession();
+    await mgr.injectPrompt(handle.sessionId, 'retry me', 'router');
+    await settle();
+    const probe = lastArmed(PROBE_MS);
+
+    await mgr.shutdown();
+
+    expect(wasCleared(probe)).toBe(true);
+  });
+
+  it('testCompleteSessionClearsResendProbe', async () => {
+    const { mgr, handle } = await startSession();
+    await mgr.injectPrompt(handle.sessionId, 'retry me', 'router');
+    await settle();
+    const probe = lastArmed(PROBE_MS);
+    const inactivityBefore = armedHandles(INACTIVITY_MS).length;
+
+    await mgr.completeSession(handle.sessionId, 'merged');
+
+    expect(wasCleared(probe)).toBe(true);
+    // The grace period replaces the inactivity timer; the cleared probe must not resume it.
+    await vi.advanceTimersByTimeAsync(PROBE_MS);
+    expect(armedHandles(INACTIVITY_MS).length).toBe(inactivityBefore);
+    await mgr.shutdown();
+  });
+
+  it('testProbeNotArmedWhileCompleting', async () => {
+    const { mgr, handle } = await startSession();
+    await mgr.completeSession(handle.sessionId, 'merged');
+    const before = armedHandles(PROBE_MS).length;
+
+    // The session is in its grace period; a router prompt delivered now must not arm a probe.
+    await mgr.injectPrompt(handle.sessionId, 'too late', 'router');
+    await settle();
+
+    expect(armedHandles(PROBE_MS).length).toBe(before);
+    await mgr.shutdown();
+  });
+});
