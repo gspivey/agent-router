@@ -528,3 +528,148 @@ describe('the close timer suspends inactivity and is cleared on every end path (
     expect(armedHandles(SIX_MIN_MS).length).toBe(before);
   });
 });
+
+describe('the arm-time guards of the close timer (papercuts W1 task 4.1, Requirements 1.3, 1.5, 1.6, 1.19)', () => {
+  const OPEN_PR = { repo: 'o/r', pr_number: 1, registered_at: 1 };
+  const MERGED_PR = { repo: 'o/r', pr_number: 1, registered_at: 1, merged_at: 2 };
+  const exceededQuota: ACPNotification = {
+    method: 'quota/status_update',
+    params: { pools: [{ meters: [{ status: 'exceeded' }] }] },
+  };
+
+  it('testTurnEndCloseRespectsDisabledConfig', async () => {
+    const { fake } = await startSession(0);
+    fake.push(chunk('Task complete'));
+    await settle();
+    fake.endTurn('end_turn');
+    await settle();
+
+    expect(armedHandles(0)).toHaveLength(0);
+  });
+
+  it('testTurnEndCloseSkipsOnLimitRegex', async () => {
+    const { fake } = await startSession(6);
+    fake.push(chunk("You've hit your usage limit for today."));
+    await settle();
+    fake.endTurn('end_turn');
+    await settle();
+
+    expect(armedHandles(SIX_MIN_MS)).toHaveLength(0);
+  });
+
+  it('testTurnEndCloseSkipsOnOpenPR', async () => {
+    const { fake, handle } = await startSession(6);
+    sf.updateMeta(handle.sessionId, { prs: [OPEN_PR] });
+    fake.push(chunk('Task complete'));
+    await settle();
+    fake.endTurn('end_turn');
+    await settle();
+
+    expect(armedHandles(SIX_MIN_MS)).toHaveLength(0);
+  });
+
+  it('testTurnEndCloseArmsWhenAllPRsHaveMergedAt', async () => {
+    const { fake, handle } = await startSession(6);
+    sf.updateMeta(handle.sessionId, { prs: [MERGED_PR] });
+    fake.push(chunk('Task complete'));
+    await settle();
+    fake.endTurn('end_turn');
+    await settle();
+
+    expect(armedHandles(SIX_MIN_MS).length).toBeGreaterThan(0);
+  });
+
+  it('testChunkRearmDoesNotReadMeta', async () => {
+    const { fake } = await startSession(6);
+    fake.push(chunk('Working on it'));
+    await settle();
+    fake.endTurn('end_turn');
+    await settle();
+    const readMeta = vi.spyOn(sf, 'readMeta');
+    const before = armedHandles(SIX_MIN_MS).length;
+
+    fake.push(chunk(' and done'));
+    await settle();
+
+    expect(readMeta).not.toHaveBeenCalled();
+    expect(armedHandles(SIX_MIN_MS).length).toBeGreaterThan(before);
+  });
+
+  it('testRegisterPRCancelsArmedCloseTimer', async () => {
+    const { fake, handle, mgr } = await startSession(6);
+    fake.push(chunk('Task complete'));
+    await settle();
+    fake.endTurn('end_turn');
+    await settle();
+    const armed = lastArmed(SIX_MIN_MS);
+
+    await mgr.registerPR(handle.sessionId, 'o/r', 1);
+    await settle();
+    expect(clearSpy).toHaveBeenCalledWith(armed);
+
+    const countAfterRegister = armedHandles(SIX_MIN_MS).length;
+    fake.endTurn('end_turn');
+    await settle();
+    expect(armedHandles(SIX_MIN_MS)).toHaveLength(countAfterRegister);
+  });
+
+  it('testResumedSessionWithOpenPRDoesNotArmOnChunk', async () => {
+    // A session whose meta already holds an unmerged PR (as after a daemon restart)
+    // receives an agent message before any turn end: the open-PR state is filled lazily.
+    const { fake, handle } = await startSession(6);
+    sf.updateMeta(handle.sessionId, { prs: [OPEN_PR] });
+    fake.push(chunk('Task complete'));
+    await settle();
+
+    expect(armedHandles(SIX_MIN_MS)).toHaveLength(0);
+  });
+
+  it('testTurnEndCloseSkipsWhenMetaUnreadable', async () => {
+    const { fake } = await startSession(6);
+    vi.spyOn(sf, 'readMeta').mockImplementation(() => {
+      throw new Error('meta.json unreadable');
+    });
+    fake.push(chunk('Task complete'));
+    await settle();
+    fake.endTurn('end_turn');
+    await settle();
+
+    expect(armedHandles(SIX_MIN_MS)).toHaveLength(0);
+  });
+
+  it('testTurnEndCloseSkipsAfterQuotaExceeded', async () => {
+    const { fake } = await startSession(6);
+    fake.push(exceededQuota);
+    await settle();
+    fake.endTurn('end_turn');
+    await settle();
+
+    expect(armedHandles(SIX_MIN_MS)).toHaveLength(0);
+  });
+
+  it('testQuotaExceededCancelsArmedTimer', async () => {
+    const { fake } = await startSession(6);
+    fake.push(chunk('Task complete'));
+    await settle();
+    fake.endTurn('end_turn');
+    await settle();
+    const armed = lastArmed(SIX_MIN_MS);
+
+    fake.push(exceededQuota);
+    await settle();
+
+    expect(clearSpy).toHaveBeenCalledWith(armed);
+  });
+
+  it('testAgentMessageClearsQuotaExceeded', async () => {
+    const { fake } = await startSession(6);
+    fake.push(exceededQuota);
+    await settle();
+    expect(armedHandles(SIX_MIN_MS)).toHaveLength(0);
+
+    fake.push(chunk('Task complete'));
+    await settle();
+
+    expect(armedHandles(SIX_MIN_MS)).toHaveLength(1);
+  });
+});

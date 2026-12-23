@@ -33,16 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 175. Guard the close timer
-
-Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement task 4.1. Depends on item 174 (the timer cleanup and completion guard).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 4.1
-- [ ] Complete · PR: —
-
----
-
 ### 176. Fire the close timer
 
 Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -454,6 +444,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 175. Guard the close timer
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 4.1. Depends on item 174 (the timer cleanup and completion guard).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 4.1
+- [x] Complete · PR: #253
+
+---
 
 ### 174. Suspend inactivity, clean up and guard completion
 
