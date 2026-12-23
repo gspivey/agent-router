@@ -582,6 +582,9 @@ async function isPRGreen(
   }
 }
 
+/** Prompt injected at the inactivity fire when every registered PR is green (papercuts W1 task 14.1). */
+export const GREEN_PR_PROMPT_TEXT = 'PR checks are green. Tick the ROADMAP item and merge.';
+
 /**
  * Whether a session is in green state (papercuts W1 tasks 13.1 and 13.2, Requirement 4.1, 4.4).
  * True only when `green_pr_injected` is unset, at least one PR has no `merged_at`, and every such
@@ -814,8 +817,8 @@ export function createSessionManager(deps: {
 
   /**
    * Green-PR state of a session (papercuts W1 task 13.1, Requirement 4.4). Reads meta.json at call
-   * time, so the persisted `green_pr_injected` flag holds across a daemon restart. Nothing calls it
-   * until task 14.1 wires it into the inactivity watchdog.
+   * time, so the persisted `green_pr_injected` flag holds across a daemon restart. Called only by
+   * tryGreenPRBypass, at the inactivity fire (papercuts W1 task 14.1).
    */
   async function checkGreenPRs(sessionId: string): Promise<boolean> {
     let meta: SessionMeta;
@@ -1284,40 +1287,101 @@ export function createSessionManager(deps: {
         const verifiedTerminal: 'merged' | 'closed_without_merge' | null =
           verifyResult !== null && verifyResult.verified ? verifyResult.termination_reason : null;
 
+        // Green-PR bypass (papercuts W1 task 14.1): an all-green session is given another
+        // inactivity window with the merge prompt instead of being timed out. Only reached when
+        // the verifier did not already end the session.
+        if (verifiedTerminal === null && (await tryGreenPRBypass(sessionId, acp))) return;
+
         log.warn('Session exceeded inactivity timeout, terminating', {
           sessionId,
           inactivityMinutes: timeout.inactivityMinutes,
           verified_as: verifiedTerminal ?? 'timeout',
         });
 
-        if (verifiedTerminal === null) {
-          try {
-            sessionFiles.appendStream(sessionId, {
-              ts: new Date().toISOString(),
-              source: 'router',
-              type: 'session_ended',
-              reason: 'timeout_inactivity',
-            });
-          } catch {
-            // Best effort
-          }
-
-          try {
-            sessionFiles.updateMeta(sessionId, {
-              status: 'failed',
-              completed_at: Math.floor(Date.now() / 1000),
-              termination_reason: 'timeout_inactivity',
-            });
-          } catch {
-            // Meta may already be in terminal state
-          }
-        }
-
-        removeAndKillSession(sessionId, acp, 'Failed to kill inactivity-timed-out session');
+        endInactivityTimeout(sessionId, acp, verifiedTerminal);
       })();
     }, inactivityMs);
 
     state.inactivityTimer = timer;
+  }
+
+  /**
+   * Green-PR bypass at the inactivity fire (papercuts W1 task 14.1, Requirement 4.2). When every
+   * registered PR is green and the flag is unset, persists `green_pr_injected`, injects
+   * GREEN_PR_PROMPT_TEXT as a router prompt without awaiting it, and restarts the inactivity timer
+   * (returns true). Otherwise returns false and the caller terminates the session. If the
+   * injection later rejects, the rejection is logged, and the session is timed out as if the
+   * bypass had not triggered, unless it has already ended or the daemon is shutting down.
+   */
+  async function tryGreenPRBypass(sessionId: string, acp: ACPClient): Promise<boolean> {
+    try {
+      if (!(await checkGreenPRs(sessionId))) return false;
+      // Persist before injecting so a restart cannot inject a second time (Requirement 4.4).
+      sessionFiles.updateMeta(sessionId, { green_pr_injected: true });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log.warn('Green-PR bypass: could not persist flag, terminating', { sessionId, error: msg });
+      return false;
+    }
+
+    log.info('Green-PR bypass: injecting merge prompt instead of timing out', { sessionId });
+    const injection = manager.injectPrompt(sessionId, GREEN_PR_PROMPT_TEXT, 'router');
+    const state = getOrCreateState(sessionId);
+    if (state.inactivityTimer !== undefined) {
+      clearTimeout(state.inactivityTimer);
+      state.inactivityTimer = undefined;
+    }
+    resetInactivityTimer(sessionId, acp);
+
+    injection.catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      log.warn('Green-PR bypass: merge prompt injection rejected', { sessionId, error: msg });
+      // Shutdown (drain) or an earlier end: only log, so a resumable session is not marked failed.
+      if (!registry.has(sessionId) || !sessionStates.has(sessionId)) return;
+      const handle = registry.get(sessionId);
+      const current = sessionStates.get(sessionId);
+      if (current?.inactivityTimer !== undefined) {
+        clearTimeout(current.inactivityTimer);
+        current.inactivityTimer = undefined;
+      }
+      endInactivityTimeout(sessionId, handle?.acp ?? acp, null);
+    });
+    return true;
+  }
+
+  /**
+   * End a session that timed out for inactivity: write the timeout_inactivity termination unless
+   * the verifier already ended it (`verifiedTerminal`), then remove and kill the session.
+   */
+  function endInactivityTimeout(
+    sessionId: string,
+    acp: ACPClient,
+    verifiedTerminal: 'merged' | 'closed_without_merge' | null,
+  ): void {
+    if (verifiedTerminal === null) {
+      try {
+        sessionFiles.appendStream(sessionId, {
+          ts: new Date().toISOString(),
+          source: 'router',
+          type: 'session_ended',
+          reason: 'timeout_inactivity',
+        });
+      } catch {
+        // Best effort
+      }
+
+      try {
+        sessionFiles.updateMeta(sessionId, {
+          status: 'failed',
+          completed_at: Math.floor(Date.now() / 1000),
+          termination_reason: 'timeout_inactivity',
+        });
+      } catch {
+        // Meta may already be in terminal state
+      }
+    }
+
+    removeAndKillSession(sessionId, acp, 'Failed to kill inactivity-timed-out session');
   }
 
   /**
