@@ -15,6 +15,10 @@ export function createTurnQueue(
   sessionFiles: SessionFiles,
   sessionId: string,
   log: Logger,
+  /** Called immediately before acp.sendPrompt, for every prompt whatever its source. */
+  onDeliver?: (source: PromptSource) => void,
+  /** Called right after the pending count is incremented (so pending() includes the prompt). */
+  onEnqueue?: (source: PromptSource) => void,
 ): TurnQueue {
   let current: Promise<void> = Promise.resolve();
   let pendingCount = 0;
@@ -26,6 +30,7 @@ export function createTurnQueue(
     enqueue(prompt: string, source: PromptSource, actor?: string): Promise<void> {
       if (drained) return Promise.reject(new Error('Session draining'));
       pendingCount++;
+      onEnqueue?.(source);
 
       return new Promise<void>((resolve, reject) => {
         pendingRejects.push(reject);
@@ -42,6 +47,7 @@ export function createTurnQueue(
           }
 
           try {
+            onDeliver?.(source);
             inFlight = true;
             await acp.sendPrompt(prompt);
             inFlight = false;
