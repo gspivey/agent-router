@@ -5,8 +5,8 @@
  *
  * The probe's first-period timer is 5 minutes (PROMPT_RESEND_TIMEOUT_MINUTES). The inactivity
  * timer is set to 10 minutes here so that the two delays never share a setTimeout value.
- * Resend (task 12.1) and the second quiet period are covered by later tasks; the first-period
- * end here only stops the probe and resumes the inactivity timer.
+ * The firing of the probe (single resend, second quiet period, drop; task 12.1) and the source
+ * filter (task 12.2) are covered further down this file.
  */
 import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from 'vitest';
 import * as fs from 'node:fs';
@@ -54,17 +54,19 @@ afterEach(async () => {
 interface FakeAcp {
   acp: ACPClient;
   sent: string[];
-  control: { hold: boolean };
+  control: { hold: boolean; rejectNextSend: boolean };
   push(notification: ACPNotification): void;
   releaseHeld(): void;
+  cancelCount(): number;
 }
 
 function fakeAcp(): FakeAcp {
   const queued: ACPNotification[] = [];
   let wake: (() => void) | undefined;
   const sent: string[] = [];
-  const control = { hold: false };
+  const control = { hold: false, rejectNextSend: false };
   const held: Array<() => void> = [];
+  let cancels = 0;
 
   const notifications: AsyncIterable<ACPNotification> = {
     [Symbol.asyncIterator]() {
@@ -93,12 +95,18 @@ function fakeAcp(): FakeAcp {
     loadSession: () => Promise.resolve(),
     sendPrompt: (prompt: string) => {
       sent.push(prompt);
+      if (control.rejectNextSend) {
+        control.rejectNextSend = false;
+        return Promise.reject(new Error('send failed'));
+      }
       if (!control.hold) return Promise.resolve();
       return new Promise<void>((resolve) => {
         held.push(resolve);
       });
     },
-    cancel: () => {},
+    cancel: () => {
+      cancels += 1;
+    },
     notifications,
     sessionEnded: new Promise(() => {}),
     close: () => Promise.resolve(),
@@ -119,7 +127,26 @@ function fakeAcp(): FakeAcp {
     releaseHeld() {
       while (held.length > 0) held.shift()?.();
     },
+    cancelCount() {
+      return cancels;
+    },
   };
+}
+
+/** Parsed stream.log entries of a session, in write order. */
+function streamEntries(sessionId: string): Array<Record<string, unknown>> {
+  const text = fs.readFileSync(sf.getSessionPaths(sessionId).stream, 'utf8');
+  return text
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map((line) => {
+      const entry: Record<string, unknown> = JSON.parse(line);
+      return entry;
+    });
+}
+
+function entriesOfType(sessionId: string, type: string): Array<Record<string, unknown>> {
+  return streamEntries(sessionId).filter((entry) => entry.type === type);
 }
 
 const chunk = (text: string): ACPNotification => ({
@@ -343,17 +370,197 @@ describe('the probe waits for delivery and suspends the inactivity timer (Requir
     expect(armedHandles(INACTIVITY_MS).length).toBe(armedBefore);
   });
 
-  it('testProbeFirstPeriodEndResumesInactivityTimer', async () => {
+  it('testResendProbeSuspendsInactivityTimer (first period end keeps it suspended)', async () => {
     const { mgr, handle } = await startSession();
     await mgr.injectPrompt(handle.sessionId, 'retry me', 'router');
     await settle();
     const armedBefore = armedHandles(INACTIVITY_MS).length;
 
-    // Resend (task 12.1) is not built yet: the first period end only stops the probe and resumes
-    // the inactivity timer.
+    // The first period ends and the probe resends (task 12.1). The inactivity timer stays
+    // suspended through the resend and the second quiet period, so it is not re-armed here.
     await vi.advanceTimersByTimeAsync(PROBE_MS);
 
-    expect(armedHandles(INACTIVITY_MS).length).toBe(armedBefore + 1);
+    expect(armedHandles(INACTIVITY_MS).length).toBe(armedBefore);
+  });
+});
+
+describe('the probe fires once: resend, stream event, second period, drop (papercuts W1 task 12.1, Requirements 3.1, 3.2, 3.3, 3.5, 3.8, 3.10)', () => {
+  it('testResendProbeTriggersOnce', async () => {
+    const { mgr, fake, handle } = await startSession();
+    await mgr.injectPrompt(handle.sessionId, 'retry me', 'router');
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(PROBE_MS);
+    expect(fake.sent).toEqual(['retry me', 'retry me']);
+
+    // The second quiet period must not resend again.
+    await vi.advanceTimersByTimeAsync(PROBE_MS);
+    expect(fake.sent).toEqual(['retry me', 'retry me']);
+    await mgr.shutdown();
+  });
+
+  it('testResendProbeWritesStreamEvent', async () => {
+    const { mgr, handle } = await startSession();
+    await mgr.injectPrompt(handle.sessionId, 'retry me', 'router');
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(PROBE_MS);
+
+    const resent = entriesOfType(handle.sessionId, 'prompt_resent');
+    expect(resent.length).toBe(1);
+    expect(resent[0]?.source).toBe('router');
+    expect(typeof resent[0]?.promptId).toBe('string');
+    expect(typeof resent[0]?.ts).toBe('string');
+    await mgr.shutdown();
+  });
+
+  it('testResendProbeCancelsInFlightTurn', async () => {
+    const { mgr, fake, handle } = await startSession();
+    fake.control.hold = true;
+    void mgr.injectPrompt(handle.sessionId, 'stuck', 'router');
+    await settle();
+    expect(fake.cancelCount()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(PROBE_MS);
+
+    expect(fake.cancelCount()).toBe(1);
+    // Free the held turn so shutdown can drain the queue.
+    fake.control.hold = false;
+    fake.releaseHeld();
+    await mgr.shutdown();
+  });
+
+  it('testResendWaitsForCancelledTurnToFreeTheQueue', async () => {
+    const { mgr, fake, handle } = await startSession();
+    fake.control.hold = true;
+    void mgr.injectPrompt(handle.sessionId, 'stuck', 'router');
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(PROBE_MS);
+    // The resend is enqueued but cannot be delivered while the cancelled turn is still in flight.
+    expect(fake.sent).toEqual(['stuck']);
+    expect(entriesOfType(handle.sessionId, 'prompt_resent').length).toBe(1);
+
+    fake.control.hold = false;
+    fake.releaseHeld();
+    await settle();
+    expect(fake.sent).toEqual(['stuck', 'stuck']);
+    await mgr.shutdown();
+  });
+
+  it('testResendProbeWritesPromptDroppedAfterSecondQuietPeriod', async () => {
+    const { mgr, handle } = await startSession();
+    await mgr.injectPrompt(handle.sessionId, 'retry me', 'router');
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(2 * PROBE_MS);
+
+    const resent = entriesOfType(handle.sessionId, 'prompt_resent');
+    const dropped = entriesOfType(handle.sessionId, 'prompt_dropped');
+    expect(resent.length).toBe(1);
+    expect(dropped.length).toBe(1);
+    expect(dropped[0]?.source).toBe('router');
+    expect(dropped[0]?.promptId).toBe(resent[0]?.promptId);
+    await mgr.shutdown();
+  });
+
+  it('testHungTurnIgnoringCancelDropsAfterSecondPeriod', async () => {
+    const { mgr, fake, handle } = await startSession();
+    fake.control.hold = true;
+    void mgr.injectPrompt(handle.sessionId, 'stuck', 'router');
+    await settle();
+    const inactivityBefore = armedHandles(INACTIVITY_MS).length;
+
+    // The agent ignores session/cancel, so the resend is never delivered.
+    await vi.advanceTimersByTimeAsync(2 * PROBE_MS);
+
+    expect(fake.cancelCount()).toBe(1);
+    expect(fake.sent).toEqual(['stuck']);
+    expect(entriesOfType(handle.sessionId, 'prompt_dropped').length).toBe(1);
+    // Dropping resumes the inactivity timer.
+    expect(armedHandles(INACTIVITY_MS).length).toBe(inactivityBefore + 1);
+    // Free the held turn so shutdown can drain the queue.
+    fake.control.hold = false;
+    fake.releaseHeld();
+    await mgr.shutdown();
+  });
+
+  it('testResendProbeEnqueueRejectionWritesPromptDropped', async () => {
+    const { mgr, fake, handle } = await startSession();
+    await mgr.injectPrompt(handle.sessionId, 'retry me', 'router');
+    await settle();
+    const inactivityBefore = armedHandles(INACTIVITY_MS).length;
+
+    // The resend's delivery fails, so its enqueue rejects.
+    fake.control.rejectNextSend = true;
+    await vi.advanceTimersByTimeAsync(PROBE_MS);
+    for (let i = 0; i < 5; i++) await settle();
+
+    expect(entriesOfType(handle.sessionId, 'prompt_dropped').length).toBe(1);
+    expect(armedHandles(INACTIVITY_MS).length).toBe(inactivityBefore + 1);
+    // The probe has stopped: the second period is gone and nothing more is sent.
+    await vi.advanceTimersByTimeAsync(PROBE_MS);
+    expect(entriesOfType(handle.sessionId, 'prompt_dropped').length).toBe(1);
+    await mgr.shutdown();
+  });
+
+  it('testResendDeliveryDoesNotArmSecondProbe', async () => {
+    const { mgr, handle } = await startSession();
+    await mgr.injectPrompt(handle.sessionId, 'retry me', 'router');
+    await settle();
+    const probesBefore = armedHandles(PROBE_MS).length;
+
+    // The resend is delivered at once. Only the probe's own second-period timer is armed.
+    await vi.advanceTimersByTimeAsync(PROBE_MS);
+    await settle();
+
+    expect(armedHandles(PROBE_MS).length).toBe(probesBefore + 1);
+    await mgr.shutdown();
+  });
+
+  it('testResendUsesRouterSource', async () => {
+    const { mgr, fake, handle } = await startSession();
+    await mgr.injectPrompt(handle.sessionId, 'from a webhook', 'webhook');
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(PROBE_MS);
+
+    expect(fake.sent).toEqual(['from a webhook', 'from a webhook']);
+    // The session's own creation prompt is a cli prompt; only the injected pair is compared.
+    const injected = entriesOfType(handle.sessionId, 'prompt_injected')
+      .map((entry) => entry.prompt_source)
+      .filter((source) => source !== 'cli');
+    expect(injected).toEqual(['webhook', 'router']);
+    await mgr.shutdown();
+  });
+
+  it('testLateProbeFireIsNoOp', async () => {
+    const { mgr, fake, handle } = await startSession();
+    await mgr.injectPrompt(handle.sessionId, 'retry me', 'router');
+    await settle();
+
+    await mgr.terminateSession(handle.sessionId, 'killed_by_operator');
+    await vi.advanceTimersByTimeAsync(2 * PROBE_MS);
+
+    expect(fake.sent).toEqual(['retry me']);
+    expect(fake.cancelCount()).toBe(0);
+    expect(entriesOfType(handle.sessionId, 'prompt_resent').length).toBe(0);
+    expect(entriesOfType(handle.sessionId, 'prompt_dropped').length).toBe(0);
+  });
+});
+
+describe('only router and webhook prompts are probed (papercuts W1 task 12.2, Requirements 3.4, 3.7)', () => {
+  it('testResendProbeExcludedFromAgentInitiatedPrompts', async () => {
+    const { mgr, handle } = await startSession();
+    const before = armedHandles(PROBE_MS).length;
+
+    for (const source of ['cron', 'mcp', 'web'] as const) {
+      await mgr.injectPrompt(handle.sessionId, `from ${source}`, source);
+      await settle();
+    }
+
+    expect(armedHandles(PROBE_MS).length).toBe(before);
+    await mgr.shutdown();
   });
 });
 
