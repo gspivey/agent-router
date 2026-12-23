@@ -100,7 +100,10 @@ All values can be hardcoded or read from environment variables using `"ENV:VAR_N
   "sessionTimeout": {
     "inactivityMinutes": 5,       // kill session if silent for this long
     "maxLifetimeMinutes": 120,    // hard cap regardless of activity
-    "gracePeriodAfterMergeSeconds": 60  // extra time after a merge
+    "gracePeriodAfterMergeSeconds": 60,  // extra time after a merge
+    "turnEndCloseMinutes": 6      // close a session this long after its agent ends a turn with no
+                                  // further activity (45 when the last message says work continues);
+                                  // 0 disables. Closed sessions end as ended_without_report.
   },
 
   // Required — list of repos to monitor

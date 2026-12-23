@@ -29,7 +29,8 @@ export interface SessionMeta {
     | 'merged'
     | 'closed_without_merge'
     | 'terminated_by_restart'
-    | 'no_work_available';
+    | 'no_work_available'
+    | `ended_without_report: ${string}`;
   kiro_session_id?: string;
   /** Adapter_Name of the adapter that spawned the session (e.g. `kiro`, `opencode`). */
   adapter?: string;

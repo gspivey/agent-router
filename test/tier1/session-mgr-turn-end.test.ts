@@ -5,18 +5,25 @@
  * The close timer is observed through the setTimeout / clearTimeout spies: its
  * delay is 6 minutes by default (360000 ms), 45 minutes when the final message
  * matches TURN_END_WAIT_MESSAGE_REGEX (2700000 ms), and `turnEndCloseMinutes`
- * otherwise. The timer's callback is a placeholder until the firing task lands,
- * so these tests never see a completeSession call.
+ * otherwise. Firing (papercuts W1 task 5.1) is covered at the end of this file;
+ * the earlier describe blocks observe arming and cancelling only, and use delays
+ * shorter than the close timer, so no fire reaches completeSession there.
  */
 import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { createSessionManager, type SessionManager, type SessionHandle } from '../../src/session-mgr.js';
+import {
+  createSessionManager,
+  turnEndCloseReason,
+  type SessionManager,
+  type SessionHandle,
+} from '../../src/session-mgr.js';
 import { createSessionFiles, type SessionFiles } from '../../src/session-files.js';
 import { initDatabase, type Database } from '../../src/db.js';
 import { createLogger, type Logger } from '../../src/log.js';
 import type { ACPClient, ACPNotification } from '../../src/acp.js';
+import type { VerifySessionFn } from '../../src/verify-session.js';
 
 const SIX_MIN_MS = 6 * 60_000;
 const FORTY_FIVE_MIN_MS = 45 * 60_000;
@@ -180,7 +187,11 @@ interface Setup {
 async function startSession(
   turnEndCloseMinutes?: number,
   inactivityMinutes = 5,
-  options: { endTurnDuringStart?: boolean; gracePeriodSeconds?: number } = {},
+  options: {
+    endTurnDuringStart?: boolean;
+    gracePeriodSeconds?: number;
+    verify?: VerifySessionFn;
+  } = {},
 ): Promise<Setup> {
   const fake = fakeAcp(options);
   const mgr = createSessionManager({
@@ -194,6 +205,7 @@ async function startSession(
       gracePeriodAfterMergeSeconds: options.gracePeriodSeconds ?? 60,
       ...(turnEndCloseMinutes !== undefined ? { turnEndCloseMinutes } : {}),
     },
+    ...(options.verify !== undefined ? { verify: options.verify } : {}),
   });
   const handle = await mgr.createSession('do the task');
   await settle();
@@ -671,5 +683,132 @@ describe('the arm-time guards of the close timer (papercuts W1 task 4.1, Require
     await settle();
 
     expect(armedHandles(SIX_MIN_MS)).toHaveLength(1);
+  });
+});
+
+describe('the close timer fires and closes the session (papercuts W1 task 5.1, Requirements 1.9, 1.15, 1.18)', () => {
+  const REASON_PREFIX = 'ended_without_report: ';
+  const FIVE_MIN_MS = 5 * 60_000;
+
+  it('turnEndCloseReason cuts by code point and reports (empty) for blank text', () => {
+    expect(turnEndCloseReason('😀'.repeat(200))).toBe(`${REASON_PREFIX}${'😀'.repeat(160)}`);
+    expect(turnEndCloseReason(' \n\t\n')).toBe(`${REASON_PREFIX}(empty)`);
+  });
+
+  it('testTurnEndCloseTimerFiresAtCorrectTime', async () => {
+    const { mgr, fake, handle } = await startSession(6);
+    const complete = vi.spyOn(mgr, 'completeSession');
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS - 1);
+    expect(complete).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(complete).toHaveBeenCalledWith(handle.sessionId, `${REASON_PREFIX}Task complete`);
+  });
+
+  it('testTurnEndCloseTimerFiresWithTruncatedDetail', async () => {
+    const { mgr, fake, handle } = await startSession(6);
+    const complete = vi.spyOn(mgr, 'completeSession');
+    fake.push(chunk('a'.repeat(200)));
+    fake.endTurn('end_turn');
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS);
+
+    expect(complete).toHaveBeenCalledWith(handle.sessionId, `${REASON_PREFIX}${'a'.repeat(160)}`);
+  });
+
+  it('testTurnEndCloseEmptyFinalMessageDetail', async () => {
+    const { mgr, fake, handle } = await startSession(6);
+    const complete = vi.spyOn(mgr, 'completeSession');
+    fake.endTurn('end_turn');
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS);
+
+    expect(complete).toHaveBeenCalledWith(handle.sessionId, `${REASON_PREFIX}(empty)`);
+  });
+
+  it('testTurnEndCloseDetailIsFirstNonEmptyLine', async () => {
+    const { mgr, fake, handle } = await startSession(6);
+    const complete = vi.spyOn(mgr, 'completeSession');
+    fake.push(chunk('\n   \nTask complete\nsecond line'));
+    fake.endTurn('end_turn');
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS);
+
+    expect(complete).toHaveBeenCalledWith(handle.sessionId, `${REASON_PREFIX}Task complete`);
+  });
+
+  it('testFinalMessageJoinsChunks', async () => {
+    const { mgr, fake, handle } = await startSession(6);
+    const complete = vi.spyOn(mgr, 'completeSession');
+    fake.push(chunk('Task '));
+    fake.push(chunk('complete'));
+    await settle();
+    fake.endTurn('end_turn');
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS);
+
+    expect(complete).toHaveBeenCalledWith(handle.sessionId, `${REASON_PREFIX}Task complete`);
+  });
+
+  it('testLateCloseTimerFireIsNoOp', async () => {
+    // Regression guard: a session that ends by another path clears its armed close timer,
+    // so the timer cannot fire for a removed session and reach completeSession.
+    const { mgr, fake, handle } = await startSession(6);
+    const complete = vi.spyOn(mgr, 'completeSession');
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+    await mgr.terminateSession(handle.sessionId, 'killed_by_operator');
+    complete.mockClear();
+
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS);
+
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('testGraceLongerThanCloseTimerFiresNothing', async () => {
+    // Regression guard: the grace period (10 minutes) outlasts turnEndCloseMinutes (6); the
+    // close timer must not call completeSession a second time.
+    const { mgr, fake, handle } = await startSession(6, 5, { gracePeriodSeconds: 600 });
+    const complete = vi.spyOn(mgr, 'completeSession');
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+    await mgr.completeSession(handle.sessionId, 'merged');
+    expect(complete).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS + 60_000);
+
+    expect(complete).toHaveBeenCalledTimes(1);
+  });
+
+  it('testCompleteSessionRejectionIsCaught', async () => {
+    // verify reports github_error, so completeSession rejects with "GitHub verification failed".
+    const verify: VerifySessionFn = () =>
+      Promise.resolve({ verified: false, reason: 'github_error', error: 'boom' });
+    const { mgr, fake, handle } = await startSession(6, 5, { verify });
+    const logError = vi.spyOn(log, 'error');
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+    const inactivityBefore = armedHandles(FIVE_MIN_MS).length;
+
+    // The fire rejects inside the handler: it must be logged, not left unhandled.
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS);
+    await settle();
+
+    expect(logError).toHaveBeenCalled();
+    expect(mgr.getActiveSession(handle.sessionId)).not.toBeNull();
+    // The suspended inactivity timer resumes: a new five-minute timer is armed after the fire.
+    expect(armedHandles(FIVE_MIN_MS).length).toBeGreaterThan(inactivityBefore);
   });
 });
