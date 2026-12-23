@@ -33,16 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 181. Arm the resend probe when the queue delivers the prompt
-
-Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement task 10.1. Depends on items 172 (`classifyNotification`) and 174 (completion guard).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 10.1
-- [ ] Complete · PR: —
-
----
-
 ### 182. Clean up the resend probe on every end path
 
 Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -394,6 +384,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 181. Arm the resend probe when the queue delivers the prompt
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 10.1. Depends on items 172 (`classifyNotification`) and 174 (completion guard).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 10.1
+- [x] Complete · PR: #260
+
+---
 
 ### 180. Extend `prompt` CLI command with session ID prefix resolution
 
