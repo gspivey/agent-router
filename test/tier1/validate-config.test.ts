@@ -585,7 +585,7 @@ describe('validateConfig', () => {
 
   it('throws FatalError when adapter.type is unknown', () => {
     const cfg = validConfig({
-      repos: [{ owner: 'org', name: 'repo', adapter: { type: 'opencode' } }],
+      repos: [{ owner: 'org', name: 'repo', adapter: { type: 'codex' } }],
     });
     expect(() => validateConfig(cfg)).toThrow(FatalError);
     expect(() => validateConfig(cfg)).toThrow(/adapter\.type/);

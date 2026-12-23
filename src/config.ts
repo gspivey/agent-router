@@ -128,9 +128,11 @@ export interface RoadmapConfig {
 }
 
 export interface RepoAdapterConfig {
-  type: 'kiro' | 'claude-code';
-  /** Model override for Claude Code (e.g. "claude-opus-5"). Ignored for kiro. */
+  type: 'kiro' | 'claude-code' | 'opencode';
+  /** Model override for Claude Code (e.g. "claude-opus-5") or the required opencode model. Ignored for kiro. */
   model?: string;
+  /** Argv prefix placed in front of `opencode` (required for opencode), e.g. ["flock", "gate.lock"]. */
+  gateCommand?: string[];
 }
 
 export interface RepoConfig {
@@ -322,9 +324,9 @@ export function validateConfig(config: unknown): AgentRouterConfig {
         throw new FatalError(`Invalid "repos[${i}].adapter": must be an object`);
       }
       const adapterType = rawAdapter['type'];
-      if (adapterType !== 'kiro' && adapterType !== 'claude-code') {
+      if (adapterType !== 'kiro' && adapterType !== 'claude-code' && adapterType !== 'opencode') {
         throw new FatalError(
-          `Invalid "repos[${i}].adapter.type": must be "kiro" or "claude-code", got ${JSON.stringify(adapterType)}`
+          `Invalid "repos[${i}].adapter.type": must be "kiro", "claude-code" or "opencode", got ${JSON.stringify(adapterType)}`
         );
       }
       if (rawAdapter['model'] !== undefined) {
@@ -332,9 +334,27 @@ export function validateConfig(config: unknown): AgentRouterConfig {
           throw new FatalError(`Invalid "repos[${i}].adapter.model": must be a non-empty string`);
         }
       }
+      if (adapterType === 'opencode' && rawAdapter['model'] === undefined) {
+        throw new FatalError(`Invalid "repos[${i}].adapter.model": required for the opencode adapter`);
+      }
+      let gateCommand: string[] | undefined;
+      if (adapterType === 'opencode') {
+        const rawGate = rawAdapter['gateCommand'];
+        if (
+          !Array.isArray(rawGate) ||
+          rawGate.length === 0 ||
+          !rawGate.every((arg) => typeof arg === 'string' && arg.length > 0)
+        ) {
+          throw new FatalError(
+            `Invalid "repos[${i}].adapter.gateCommand": must be a non-empty array of non-empty strings`
+          );
+        }
+        gateCommand = [...(rawGate as string[])];
+      }
       entry.adapter = {
         type: adapterType,
         ...(rawAdapter['model'] !== undefined ? { model: rawAdapter['model'] as string } : {}),
+        ...(gateCommand !== undefined ? { gateCommand } : {}),
       };
     }
     if (repo['concurrency'] !== undefined) {
@@ -638,6 +658,14 @@ export function validateConfig(config: unknown): AgentRouterConfig {
       throw new FatalError(`Invalid "useWorkerUid": must be a boolean, got ${JSON.stringify(val)}`);
     }
     useWorkerUid = val;
+  }
+  if (useWorkerUid === true) {
+    const opencodeIndex = repos.findIndex((r) => r.adapter?.type === 'opencode');
+    if (opencodeIndex !== -1) {
+      throw new FatalError(
+        `Invalid "useWorkerUid": the opencode adapter (repos[${opencodeIndex}]) does not support useWorkerUid`
+      );
+    }
   }
 
   // worktreeBase (optional) — base dir for per-session clones (FR-3.4)
