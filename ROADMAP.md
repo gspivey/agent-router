@@ -33,16 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 172. Detect a turn end and classify notifications
-
-Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement tasks 1.1, 1.2. Depends on items 151a and 151b (merged): this builds on their `getConfig`, `startRun` and retry paths.
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · tasks 1.1, 1.2
-- [ ] Complete · PR: —
-
----
-
 ### 173. Arm, cancel and schedule the close timer
 
 Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -484,6 +474,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 172. Detect a turn end and classify notifications
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 1.1, 1.2. Depends on items 151a and 151b (merged): this builds on their `getConfig`, `startRun` and retry paths.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · tasks 1.1, 1.2
+- [x] Complete · PR: #250
+
+---
 
 ### 171. Abort starting sessions at shutdown
 
