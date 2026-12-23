@@ -47,7 +47,9 @@ const invalidEmail = fc.oneof(
   fc.stringOf(fc.constantFrom(...'abcdefghijklmnopqrstuvwxyz'.split('')), { minLength: 1, maxLength: 50 }),
   fc.constant('@domain.com'),
   fc.constant('user@'),
-  fc.stringOf(fc.char(), { minLength: 255, maxLength: 300 }),
+  // Keep only values still longer than 254 characters after the Headers API trims spaces,
+  // so no branch can yield a value that is valid once trimmed.
+  fc.stringOf(fc.char(), { minLength: 255, maxLength: 300 }).filter((s) => s.trim().length > 254),
 );
 
 describe('Property 1: Bearer Authentication Correctness', () => {
@@ -256,6 +258,36 @@ describe('Property 3: Proof-Before-Trust (Proxy Auth)', () => {
   });
 });
 
+describe('Regression: whitespace-padded email that is valid only after trimming', () => {
+  it('rejects with invalid_identity when the trimmed value contains whitespace (fixed counterexample)', async () => {
+    const token = '0'.repeat(64);
+    const badEmail = ' '.repeat(133) + '!@' + ' '.repeat(118) + '! ';
+    expect(badEmail.length).toBe(255);
+    const config: AuthConfig = {
+      tokenStore: makeFakeTokenStore(token),
+      trustedProxy: {
+        identityHeader: 'x-user-email',
+        proofHeader: 'x-proxy-proof',
+        secret: Buffer.from('correct-proxy-secret'),
+      },
+    };
+    const app = makeApp(config);
+    const withProof = await app.request('/read', {
+      headers: { 'x-user-email': badEmail, 'x-proxy-proof': 'correct-proxy-secret' },
+    });
+    expect(withProof.status).toBe(401);
+    expect((await jsonBody(withProof)).error?.code).toBe('invalid_identity');
+
+    const withoutProof = await app.request('/read', { headers: { 'x-user-email': badEmail } });
+    expect(withoutProof.status).toBe(401);
+
+    const wrongProof = await app.request('/read', {
+      headers: { 'x-user-email': badEmail, 'x-proxy-proof': 'wrong-proof' },
+    });
+    expect(wrongProof.status).toBe(401);
+  });
+});
+
 describe('Property 4: Write Allowlist Enforcement', () => {
   it('rejects proxy-auth user not in allowlist with 403', async () => {
     await fc.assert(
@@ -401,5 +433,36 @@ describe('isValidEmail', () => {
       }),
       { numRuns: 100 },
     );
+  });
+
+  it('rejects any value that contains whitespace inside', () => {
+    expect(isValidEmail('a b@c.com')).toBe(false);
+    expect(isValidEmail('a@b c.com')).toBe(false);
+    expect(isValidEmail('a\tb@c.com')).toBe(false);
+    expect(isValidEmail('a@b.com\n')).toBe(true);
+    expect(isValidEmail('a@b\nc.com')).toBe(false);
+  });
+
+  it('accepts a value whose only whitespace is at the ends, using the trimmed form', () => {
+    expect(isValidEmail('  a@b.com  ')).toBe(true);
+    expect(isValidEmail('\ta@b.com\t')).toBe(true);
+  });
+
+  it('rejects the empty string and an all-whitespace string', () => {
+    expect(isValidEmail('')).toBe(false);
+    expect(isValidEmail('   ')).toBe(false);
+  });
+
+  it('applies the 254-character limit to the trimmed value', () => {
+    const base = 'a'.repeat(60) + '@' + 'b'.repeat(190); // 251 characters
+    expect(base.length).toBe(251);
+    const at254 = base + 'c'.repeat(3);
+    const at255 = base + 'c'.repeat(4);
+    expect(isValidEmail(at254)).toBe(true);
+    expect(isValidEmail(at255)).toBe(false);
+    // Padding does not count toward the limit: 254 trimmed characters plus spaces is still valid.
+    expect(isValidEmail(`  ${at254}  `)).toBe(true);
+    // 255 characters after trimming stays invalid even with the padding removed.
+    expect(isValidEmail(`  ${at255}  `)).toBe(false);
   });
 });
