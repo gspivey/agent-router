@@ -33,16 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 164. Opencode client core: session setup, notifications and `sendPrompt`
-
-Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement tasks 3.1, 3.2. Depends on items 162 (event mapper and fake binary) and 163 (launch builder).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · tasks 3.1, 3.2
-- [ ] Complete · PR: —
-
----
-
 ### 165. Opencode client lifecycle: heartbeat, cancel, group termination and start timeout
 
 Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -564,6 +554,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 164. Opencode client core: session setup, notifications and `sendPrompt`
+
+Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 3.1, 3.2. Depends on items 162 (event mapper and fake binary) and 163 (launch builder).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · tasks 3.1, 3.2
+- [x] Complete · PR: #242
+
+---
 
 ### 163. Opencode launch builder
 
