@@ -6,6 +6,8 @@
  * the cap entirely.
  */
 
+import type { BlockedMeta } from './session-files.js';
+
 export const DEFAULT_LS_LIMIT = 20;
 
 export interface LsSession {
@@ -57,4 +59,15 @@ export function selectVisibleSessions<T extends LsSession>(
 
   const inactiveSlots = Math.max(0, opts.limit - active.length);
   return [...active, ...inactive.slice(0, inactiveSlots)];
+}
+
+/**
+ * Text for the `Reason` column of `agent-router ls`: the blocked reason code when the
+ * session ended `blocked`, else its termination reason, else `-`.
+ */
+export function sessionReason(meta: {
+  readonly blocked?: Pick<BlockedMeta, 'reason_code'>;
+  readonly termination_reason?: string;
+}): string {
+  return meta.blocked?.reason_code ?? meta.termination_reason ?? '-';
 }

@@ -15,6 +15,7 @@ import type { SessionManager } from '../../src/session-mgr.js';
 import type { GitHubClient } from '../../src/github.js';
 import type { Logger } from '../../src/log.js';
 import type { AgentRouterConfig } from '../../src/config.js';
+import { BLOCKED_STATUS } from '../../src/session-files.js';
 
 // ---------------------------------------------------------------------------
 // Stubs
@@ -239,6 +240,27 @@ describe('notifySessionEnded', () => {
     expect(state!.stop_reason).toBe('item_failed');
     expect(state!.items_completed).toBe(0);
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('testBlockedEndStopsRunWithItemFailed: a blocked end stops the run with item_failed (regression guard)', async () => {
+    const mgr = makeSessionMgr();
+    const notify = vi.fn();
+    const runner = createContinuousRunner({
+      getConfig: () => makeConfig(),
+      sessionMgr: mgr as unknown as SessionManager,
+      github: makeGitHub(),
+      log: makeLogger(),
+      notify,
+    });
+    const entry = { ...CRON_ENTRY, promptFile };
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
+
+    runner.notifySessionEnded('sess-1', 'myorg/myrepo', BLOCKED_STATUS);
+
+    const state = runner.getRunState('myorg/myrepo');
+    expect(state!.status).toBe('stopped');
+    expect(state!.stop_reason).toBe('item_failed');
+    expect(state!.items_completed).toBe(0);
   });
 
   it('does not count a non-merged termination as a completed item', async () => {
