@@ -268,6 +268,156 @@ then implement task 10.1. Depends on item 170 (starting-session counting).
 
 ---
 
+### 172. Detect a turn end and classify notifications
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 1.1, 1.2. Depends on items 151a and 151b (merged): this builds on their `getConfig`, `startRun` and retry paths.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · tasks 1.1, 1.2
+- [ ] Complete · PR: —
+
+---
+
+### 173. Arm, cancel and schedule the close timer
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 2.1, 2.2. Depends on item 172 (event classification and the config field).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · tasks 2.1, 2.2
+- [ ] Complete · PR: —
+
+---
+
+### 174. Suspend inactivity, clean up and guard completion
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 3.1. Depends on item 173 (the close timer it suspends and clears around).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 3.1
+- [ ] Complete · PR: —
+
+---
+
+### 175. Guard the close timer
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 4.1. Depends on item 174 (the timer cleanup and completion guard).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 4.1
+- [ ] Complete · PR: —
+
+---
+
+### 176. Fire the close timer
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 5.1. Depends on item 175 (the arm-time guards must land before the timer can fire).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 5.1
+- [ ] Complete · PR: —
+
+---
+
+### 177. Handle `verified`, `unknown_session` and an unwired `verify` at fire time
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 6.1. Depends on item 176 (the fire handler).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 6.1
+- [ ] Complete · PR: —
+
+---
+
+### 178. Handle `prs_still_open`, `github_error` and the `completeSession` throws at fire time
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 7.1. Depends on item 177 (the terminal `verify` outcomes).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 7.1
+- [ ] Complete · PR: —
+
+---
+
+### 179. Retry turn-end closes in the runner and verify the scenario
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 8.1, 8.2, 8.3. Depends on items 176 (fire handler, for the property test) and 178 (retryable outcomes).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · tasks 8.1, 8.2, 8.3
+- [ ] Complete · PR: —
+
+---
+
+### 180. Extend `prompt` CLI command with session ID prefix resolution
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 9.1, 9.2. No code dependency on the earlier items; it follows item 179 in build order.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · tasks 9.1, 9.2
+- [ ] Complete · PR: —
+
+---
+
+### 181. Arm the resend probe when the queue delivers the prompt
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 10.1. Depends on items 172 (`classifyNotification`) and 174 (completion guard).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 10.1
+- [ ] Complete · PR: —
+
+---
+
+### 182. Clean up the resend probe on every end path
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 11.1. Depends on item 181 (the probe state).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 11.1
+- [ ] Complete · PR: —
+
+---
+
+### 183. Fire the resend probe, drop and filter
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 12.1, 12.2, 12.3. Depends on item 182 (probe cleanup).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · tasks 12.1, 12.2, 12.3
+- [ ] Complete · PR: —
+
+---
+
+### 184. Evaluate the green-PR state
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 13.1, 13.2. Depends on item 183 (the resend probe firing logic).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · tasks 13.1, 13.2
+- [ ] Complete · PR: —
+
+---
+
+### 185. Wire the green-PR bypass into the inactivity watchdog
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 14.1, 14.2, 14.3. Depends on item 184 (the green-PR evaluation helper).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · tasks 14.1, 14.2, 14.3
+- [ ] Complete · PR: —
+
+---
+
+### 186. Update CI check wording in `src/prompt.ts`
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 15.1. No code dependency on the earlier items; it follows item 185 in build order.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 15.1
+- [ ] Complete · PR: —
+
+---
+
 ## Completed
 
 ### 161. Fix the `cron_state` migration so an existing database gets `last_fired_at`
