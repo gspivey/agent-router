@@ -16,14 +16,14 @@ Rules for every task:
 
 ## Tasks
 
-- [ ] 1. Event mapper and fake binary (C1)
-  - [ ] 1.1 Add `parseOpencodeEvent` (C1)
+- [x] 1. Event mapper and fake binary (C1)
+  - [x] 1.1 Add `parseOpencodeEvent` (C1)
     - Create `src/adapters/opencode.ts` with `export function parseOpencodeEvent(line: string): ACPNotification` following the "Event mapping" table and the two throw cases; import `ACPNotification` from `src/acp.ts`. Add the test file with one case per mapping row (including `part.text` not a string, `input` and `output` omitted, missing `sessionID`), unknown `type`, missing `type`, invalid JSON, and each non-object JSON value (`null`, `[]`, `42`, `"x"`, `true`).
     - Creates: `src/adapters/opencode.ts`, `test/tier1/opencode-event-mapper.test.ts`
     - New names: `parseOpencodeEvent`, `opencode_unknown`
     - Depends on: none
     - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.7_
-  - [ ] 1.2 Add the fake opencode binary (C1)
+  - [x] 1.2 Add the fake opencode binary (C1)
     - Create `test/fixtures/fake-opencode.sh` (POSIX `sh` plus `awk` and a fractional `sleep`, as design C1 describes; mode 0755) with the nine modes of design C1, selected by `FAKE_OPENCODE_MODE` (default `normal`); it finds `--session` by scanning its arguments and ignores all other arguments. The test spawns the script once per short-lived mode with `child_process.spawnSync` (`normal`, `delay` with `FAKE_OPENCODE_DELAY_SECONDS` 0, `fail`, `fail-after-session`, `echo-session`, `garbage`, `pwd`), maps each stdout line with `parseOpencodeEvent` (the `garbage` mode's first line must throw), checks the exit codes (0 for `normal`, `delay`, `echo-session`, `garbage`, `pwd`; 3 for `fail` and `fail-after-session`), checks that `fail`'s `step_start` has no `sessionID` and `fail-after-session`'s has `ses_fake1`, and checks that `pwd`'s `text` equals the directory the test passes as `cwd`. The test also runs `normal` once with `FAKE_OPENCODE_PIDFILE` set to a temp file and checks the file holds a numeric pid. For the long-running modes `hold-group` and `trap-group` it starts the script with `child_process.spawn`, `detached: true` and `FAKE_OPENCODE_PIDFILE` set, waits for the pid file, checks that the pid it holds (the script's own) is alive (`process.kill(pid, 0)` succeeds) and that its group probe `process.kill(-pid, 0)` succeeds, checks that the child pid in `FAKE_OPENCODE_CHILD_PIDFILE` is alive, then ends the group with `process.kill(-pid, 'SIGKILL')` and checks both processes are gone (`process.kill(pid, 0)` and `process.kill(childPid, 0)` throw `ESRCH`).
     - Creates: `test/fixtures/fake-opencode.sh`, `test/tier1/fake-opencode.test.ts`
     - New names: `FAKE_OPENCODE_MODE`, `FAKE_OPENCODE_DELAY_SECONDS`, `FAKE_OPENCODE_PIDFILE`, `FAKE_OPENCODE_CHILD_PIDFILE`
