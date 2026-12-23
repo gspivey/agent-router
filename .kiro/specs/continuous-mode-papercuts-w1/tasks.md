@@ -135,19 +135,19 @@ Rules for every task:
     - Depends on: 10.1
     - _Requirements: 3.10, 1.7_
 
-- [ ] 12. Fire the resend probe, drop and filter (C3)
-  - [ ] 12.1 Implement probe firing logic: single resend, stream event, second period and stop (C3)
+- [x] 12. Fire the resend probe, drop and filter (C3)
+  - [x] 12.1 Implement probe firing logic: single resend, stream event, second period and stop (C3)
     - WHEN `PROMPT_RESEND_TIMEOUT_MINUTES` (5) elapses with no real agent event THEN trigger exactly once: call the session's ACP client `cancel()` (`src/acp.ts:37`) to abandon the hung turn (it is this prompt's own turn, because the probe was armed at delivery), resend the `originalPrompt` through `turnQueue.enqueue` with `PromptSource` `'router'` (the resend is a daemon action, so `prompts.log`, the `prompt_injected` entry and `onDeliver` record it as `router`) and its own `onResendDelivering` callback, which only records that the resend was delivered and never calls `startResendProbe` (reusing the arming callback would start a second probe that resends again, against the rule of exactly one retry), so it is delivered once the cancelled turn frees the queue, write stream event `STREAM_EVENT_PROMPT_RESENT` into `stream.log`, and start the second quiet period of `PROMPT_RESEND_TIMEOUT_MINUTES` at the moment the resend is enqueued (not when it is delivered, because an agent that ignores `session/cancel` never frees the queue). WHEN the second period ends with no real agent event, or with the resend still undelivered, THEN log a warning with `sessionId` and `promptId`, write stream event `STREAM_EVENT_PROMPT_DROPPED` (`prompt_dropped`; fields `ts`, `source: "router"`, `type: "prompt_dropped"`, `promptId`) into `stream.log`, stop monitoring and resume the `Inactivity_Timer`. If the resend `turnQueue.enqueue` rejects, log a warning with `sessionId` and `promptId` and write stream event `STREAM_EVENT_PROMPT_DROPPED` (`prompt_dropped`), then stop monitoring that prompt and resume the `Inactivity_Timer`. Both timer callbacks return at once when `!registry.has(sessionId)`, replacing the safe default of task 10.1.
     - Tests: `test/tier1/session-mgr-resend.test.ts`: `testResendProbeTriggersOnce`, `testResendProbeWritesStreamEvent`, `testResendProbeCancelsInFlightTurn`, `testResendProbeSuspendsInactivityTimer` (`inactivityMinutes: 5`: `prompt_resent` is written before any `timeout_inactivity`), `testResendProbeWritesPromptDroppedAfterSecondQuietPeriod`, `testHungTurnIgnoringCancelDropsAfterSecondPeriod`, `testResendProbeEnqueueRejectionWritesPromptDropped`, `testResendDeliveryDoesNotArmSecondProbe`, `testResendUsesRouterSource` (a `webhook` prompt is resent with source `router`), `testLateProbeFireIsNoOp`
     - New names: `PROMPT_RESEND_TIMEOUT_MINUTES`, `STREAM_EVENT_PROMPT_RESENT`, `STREAM_EVENT_PROMPT_DROPPED`, `prompt_resent`, `prompt_dropped`, `onResendDelivering`
     - Depends on: 11.1
     - _Requirements: 3.1, 3.2, 3.3, 3.5, 3.8, 3.10_
-  - [ ] 12.2 Filter usage and quota updates, exclude other prompt sources (C3)
+  - [x] 12.2 Filter usage and quota updates, exclude other prompt sources (C3)
     - USAGE AND QUOTA UPDATE EVENTS SHALL NOT reset the probe timer or count as real agent events. THE PROBE SHALL NOT apply to prompts whose `PromptSource` is `'cli'`, `'cron'`, `'mcp'` or `'web'`; only to prompts with `PromptSource` `'router'` or `'webhook'`, which includes the resume prompt of `resumeSessions` (armed in task 10.1).
     - Tests: `test/tier1/session-mgr-resend.test.ts`: `testResendProbeIgnoresUsageUpdates`, `testResendProbeExcludedFromAgentInitiatedPrompts`
     - Depends on: 12.1
     - _Requirements: 3.4, 3.7_
-  - [ ] 12.3 Write the property test for resend-probe single trigger (C3)
+  - [x] 12.3 Write the property test for resend-probe single trigger (C3)
     - **Property 2: Resend Probe Single Trigger** - For any injected prompt where no real agent event (agent message, tool call or other agent activity) arrives within `PROMPT_RESEND_TIMEOUT_MINUTES`, the `Resend_Probe` triggers exactly once and stops monitoring that prompt.
     - **Validates: Requirements 3.1, 3.2, 3.5**
     - Tests: `test/tier1/session-mgr-resend-props.test.ts`: `testResendProbeSingleTrigger`
