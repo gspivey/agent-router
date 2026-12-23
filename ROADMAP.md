@@ -33,16 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 182. Clean up the resend probe on every end path
-
-Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement task 11.1. Depends on item 181 (the probe state).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 11.1
-- [ ] Complete · PR: —
-
----
-
 ### 183. Fire the resend probe, drop and filter
 
 Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -384,6 +374,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 182. Clean up the resend probe on every end path
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 11.1. Depends on item 181 (the probe state).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 11.1
+- [x] Complete · PR: #261
+
+---
 
 ### 181. Arm the resend probe when the queue delivers the prompt
 
