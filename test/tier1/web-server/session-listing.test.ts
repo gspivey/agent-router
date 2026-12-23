@@ -161,10 +161,14 @@ describe('validateStatus', () => {
     expect(validateStatus('failed')).toBe(true);
   });
 
+  it('testValidateStatusAcceptsBlocked', () => {
+    expect(validateStatus('blocked')).toBe(true);
+  });
+
   it('rejects invalid statuses', () => {
     fc.assert(
       fc.property(
-        fc.string().filter(s => !['active', 'completed', 'abandoned', 'failed'].includes(s)),
+        fc.string().filter(s => !['active', 'completed', 'abandoned', 'failed', 'blocked'].includes(s)),
         (s) => {
           expect(validateStatus(s)).toBe(false);
         },

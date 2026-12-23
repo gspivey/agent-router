@@ -3,7 +3,7 @@
  * No DOM or fetch dependencies.
  */
 
-export type SessionStatus = 'active' | 'completed' | 'abandoned' | 'failed';
+export type SessionStatus = 'active' | 'completed' | 'abandoned' | 'failed' | 'blocked';
 
 export type BadgeColor = 'green' | 'gray' | 'yellow' | 'red';
 
@@ -76,6 +76,7 @@ export function statusToBadge(status: SessionStatus): BadgeColor {
     case 'completed': return 'gray';
     case 'abandoned': return 'yellow';
     case 'failed': return 'red';
+    case 'blocked': return 'yellow';
   }
 }
 

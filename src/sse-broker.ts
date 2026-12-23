@@ -119,7 +119,7 @@ export function createSSEBroker(deps: {
   }
 
   function isTerminalStatus(status: string): boolean {
-    return status === 'completed' || status === 'abandoned' || status === 'failed';
+    return status === 'completed' || status === 'abandoned' || status === 'failed' || status === 'blocked';
   }
 
   function emitToClient(client: SSEClient, line: string, lineNumber: number): void {

@@ -35,16 +35,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ---
 
-### 188. Block operation
-
-Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement tasks 2.1, 2.2. Depends on item 187 (the `blocked` status and meta).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 2.1, 2.2
-- [ ] Complete · PR: —
-
----
-
 ### 189. Session outcome sink
 
 Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -326,6 +316,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 188. Block operation
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 2.1, 2.2. Depends on item 187 (the `blocked` status and meta).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 2.1, 2.2
+- [x] Complete · PR: #267
+
+---
 
 ### 187. Blocked status, meta and guards
 

@@ -13,7 +13,7 @@ import {
 } from '../../../src/ui/logic.js';
 import type { SessionStatus, SSEEvent } from '../../../src/ui/logic.js';
 
-const ALL_STATUSES: SessionStatus[] = ['active', 'completed', 'abandoned', 'failed'];
+const ALL_STATUSES: SessionStatus[] = ['active', 'completed', 'abandoned', 'failed', 'blocked'];
 
 describe('ui/logic', () => {
   describe('computeBackoff', () => {
@@ -210,6 +210,10 @@ describe('ui/logic', () => {
       expect(statusToBadge('completed')).toBe('gray');
       expect(statusToBadge('abandoned')).toBe('yellow');
       expect(statusToBadge('failed')).toBe('red');
+    });
+
+    it('testStatusToBadgeBlockedIsYellow', () => {
+      expect(statusToBadge('blocked')).toBe('yellow');
     });
   });
 

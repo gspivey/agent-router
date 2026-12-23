@@ -64,6 +64,7 @@ describe('SessionCard', () => {
       { status: 'completed', badge: 'gray' },
       { status: 'abandoned', badge: 'yellow' },
       { status: 'failed', badge: 'red' },
+      { status: 'blocked', badge: 'yellow' },
     ];
     for (const { status, badge } of cases) {
       expect(statusToBadge(status)).toBe(badge);
