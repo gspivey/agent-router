@@ -23,6 +23,7 @@ import * as path from 'node:path';
 import { createAgentServer } from '../../src/agent-server.js';
 import type { AgentServer, AgentServerDeps } from '../../src/agent-server.js';
 import { createLogger } from '../../src/log.js';
+import { createSessionOutcomeSink } from '../../src/session-outcome.js';
 import type { SessionManager } from '../../src/session-mgr.js';
 import type { GitHubClient, TokenResolver } from '../../src/github.js';
 
@@ -100,6 +101,7 @@ async function startServer(opts: {
   bareClonePathFor?: (repo: string) => string | undefined;
   /** Session layout. Default true (bundle in `<base>/<sid>/work`). */
   useWorkerUid?: boolean;
+  reportOutcomeSink?: AgentServerDeps['reportOutcomeSink'];
 } = {}): Promise<Harness> {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-sock-'));
   const socketPath = path.join(tmpDir, 'agent.sock');
@@ -136,6 +138,7 @@ async function startServer(opts: {
     fetchImpl: opts.fetchImpl ?? okFetch,
     bareClonePathFor,
     execFileImpl: execFileImpl as unknown as NonNullable<AgentServerDeps['execFileImpl']>,
+    ...(opts.reportOutcomeSink !== undefined ? { reportOutcomeSink: opts.reportOutcomeSink } : {}),
   });
   await server.start();
   return { server, socketPath, tmpDir, execCalls };
@@ -591,5 +594,41 @@ describe('push_branch git auth env — buildGitAuthEnv fallback', () => {
       await h2.server.shutdown();
       fs.rmSync(h2.tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('report_outcome over the agent socket (papercuts W2 task 3.1)', () => {
+  let h: Harness;
+
+  afterEach(async () => {
+    if (h) {
+      await h.server.shutdown();
+      fs.rmSync(h.tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('testReportOutcomeSucceededAnswersNotAccepted: a succeeded report is refused and the session stays active', async () => {
+    // A succeeded report never reaches the session manager, so the sink's fakes only need to type-check.
+    const sink = createSessionOutcomeSink({
+      sessionMgr: {
+        getActiveSession: () => null,
+        blockSession: async () => {},
+      },
+      sessionFiles: {
+        readMeta: () => {
+          throw new Error('succeeded reports must not read meta');
+        },
+      },
+      log: silentLog,
+    });
+    h = await startServer({ reportOutcomeSink: sink });
+    const resp = await roundTrip(h.socketPath, {
+      op: 'report_outcome',
+      session_id: SESSION_ID,
+      cap_token: CAP_TOKEN,
+      outcome: 'succeeded',
+    });
+    expect(resp['ok']).toBe(false);
+    expect(resp['accepted']).toBe(false);
   });
 });
