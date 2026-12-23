@@ -15,7 +15,8 @@ import { initDatabase } from './db.js';
 import type { Database } from './db.js';
 import { createSessionFiles } from './session-files.js';
 import { createSessionManager } from './session-mgr.js';
-import type { SessionManager } from './session-mgr.js';
+import type { SessionBlocker, SessionManager } from './session-mgr.js';
+import { createSessionOutcomeSink } from './session-outcome.js';
 
 import { createEventQueue } from './queue.js';
 import type { EventQueue, QueuedEvent } from './queue.js';
@@ -752,7 +753,7 @@ async function main(): Promise<void> {
   // Create reaper (single instance — uses late-binding closure for isActive
   // so it can reference sessionMgr which is created below)
   let reaper: Reaper | undefined;
-  let sessionMgr: SessionManager;
+  let sessionMgr: SessionManager & SessionBlocker;
 
   if (config.reaper.enabled) {
     reaper = createReaper({
@@ -897,6 +898,7 @@ async function main(): Promise<void> {
     log,
     db,
     sessionFiles,
+    reportOutcomeSink: createSessionOutcomeSink({ sessionMgr, sessionFiles, log }),
     worktreeBase: config.worktreeBase ?? path.join(rootDir, 'worktrees'),
     useWorkerUid: config.useWorkerUid ?? false,
     bareClonePathFor: (repo: string) => {

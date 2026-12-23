@@ -1,6 +1,12 @@
 import * as net from 'node:net';
 import { createInterface } from 'node:readline';
 import type { Logger } from './log.js';
+import {
+  BLOCKED_NEEDS_VALUES,
+  BLOCKED_OPTION_MAX_LENGTH,
+  BLOCKED_OPTIONS_MAX_COUNT,
+  ITEM_ID_PATTERN,
+} from './session-files.js';
 
 export interface McpContext {
   sessionId: string;
@@ -43,13 +49,25 @@ interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
+/** One JSON Schema property of a tool's arguments (only the keywords the tools use). */
+interface McpSchemaProperty {
+  type: string | string[];
+  description: string;
+  pattern?: string;
+  enum?: string[];
+  maxItems?: number;
+  items?: { type: string; maxLength?: number };
+  properties?: Record<string, McpSchemaProperty>;
+  required?: string[];
+}
+
 /** Tool definition for MCP tools/list */
 interface McpToolDefinition {
   name: string;
   description: string;
   inputSchema: {
     type: 'object';
-    properties: Record<string, { type: string; description: string }>;
+    properties: Record<string, McpSchemaProperty>;
     required: string[];
   };
 }
@@ -170,7 +188,31 @@ const MCP_TOOLS: McpToolDefinition[] = [
         outcome: { type: 'string', description: 'One of: succeeded | failed | blocked' },
         reason_code: { type: 'string', description: 'Optional closed reason-code enum value' },
         reason: { type: 'string', description: 'Optional free-text reason for humans' },
-        blocked: { type: 'object', description: 'When outcome=blocked: { question, needs }' },
+        blocked: {
+          type: 'object',
+          description: 'Required when outcome=blocked: the ROADMAP item you could not finish and why.',
+          properties: {
+            item: {
+              type: ['string', 'null'],
+              pattern: ITEM_ID_PATTERN.source,
+              description: 'The ROADMAP item id you could not finish, e.g. "151a". null means a run-wide hold.',
+            },
+            question: { type: 'string', description: 'What the operator must answer or fix.' },
+            reason_code: { type: 'string', description: 'Short code for the reason, e.g. toolchain, auth, ci_divergence, no_root.' },
+            options: {
+              type: 'array',
+              description: 'Optional choices the operator can pick between.',
+              maxItems: BLOCKED_OPTIONS_MAX_COUNT,
+              items: { type: 'string', maxLength: BLOCKED_OPTION_MAX_LENGTH },
+            },
+            needs: {
+              type: 'string',
+              enum: [...BLOCKED_NEEDS_VALUES],
+              description: 'Optional kind of help needed.',
+            },
+          },
+          required: ['item'],
+        },
         pr_url: { type: 'string', description: 'Optional: the PR URL if you opened a pull request' },
       },
       required: ['outcome'],

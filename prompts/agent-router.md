@@ -174,13 +174,14 @@ PR, or continue working in the same session.
   to `main`. Promotion of `development` → `main` is a human operator step.
 - **Missing toolchain.** If `npm install`, `npm run typecheck`, or `npm test` fails because
   Node, a system library, or (for harness items) the Playwright browser download is absent, the
-  agent MUST stop and report the missing dependency in a PR comment or session message. The
-  agent MUST NOT attempt to bootstrap a toolchain via brew, snap, conda, or any other package
+  agent MUST stop and call `report_outcome` as described in [When you cannot finish the item](#when-you-cannot-finish-the-item),
+  naming the missing dependency as the `blocked.question`. The agent MUST NOT attempt to bootstrap a toolchain via brew, snap, conda, or any other package
   manager, and MUST NOT add an npm dependency the item's spec does not call for.
 - **Auth failures — stop on the first one; never route around them.** If `git push`,
   `gh pr create`, or any GitHub write fails with a `401`/`403`/permission error, the agent MUST
-  stop on the **first** failure and report it in a PR comment or session message. The agent MUST
-  NOT retry with a different token, account, or remote; MUST NOT embed a token in the remote URL;
+  stop on the **first** failure and call `report_outcome` as described in
+  [When you cannot finish the item](#when-you-cannot-finish-the-item), naming the failed operation
+  in the `blocked.question`. The agent MUST NOT retry with a different token, account, or remote; MUST NOT embed a token in the remote URL;
   MUST NOT edit Git credentials or credential helpers (beyond the single `gh auth setup-git` in
   §1); and MUST NOT attempt any alternate write path — the GitHub REST contents/git-data API,
   `gh api` tree/commit creation, a fork, or a push to `main` — to get the change in. The session
@@ -188,7 +189,25 @@ PR, or continue working in the same session.
   it. A token that lacks `contents:write`/`pull_requests:write` is an operator fix, not an
   agent fix.
 - **CI divergence.** If the agent cannot get CI green after a reasonable number of cycles, it
-  MUST post a PR comment summarizing the blocker and stop. It MUST NOT thrash with speculative
-  pushes.
+  MUST call `report_outcome` as described in
+  [When you cannot finish the item](#when-you-cannot-finish-the-item), summarizing the blocker in
+  the `blocked.question`, and stop. It MUST NOT thrash with speculative pushes.
 - **No root.** The agent MUST NOT run `sudo`. If a task genuinely requires root, the agent MUST
-  report it and stop.
+  call `report_outcome` as described in
+  [When you cannot finish the item](#when-you-cannot-finish-the-item) and stop.
+
+### When you cannot finish the item
+
+When you cannot finish the selected ROADMAP item, for any reason in §8 (toolchain, authorization,
+CI divergence, no root) or any other blocker, call the `report_outcome` tool with:
+
+- `outcome`: `blocked`
+- `blocked.item`: the ROADMAP item id you were working on, e.g. `"151a"`
+- `blocked.question`: what the operator must answer or fix before the item can continue
+- `blocked.reason_code`: a short code for the reason, e.g. `toolchain`, `auth`, `ci_divergence`, `no_root`
+- `blocked.options`: optional; the choices you offer the operator, when you have any
+- `blocked.needs`: optional; one of `credential`, `decision`, `access`, `other`
+
+Then stop. A PR comment may accompany the report, but it does not replace it: the report is what
+ends the session as `blocked`, so the operator can see why it stopped.
+

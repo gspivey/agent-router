@@ -24,6 +24,7 @@ import * as url from 'node:url';
 import * as cp from 'node:child_process';
 
 import { resolveAgentSocket } from '../../src/mcp-server.js';
+import { ITEM_ID_PATTERN, BLOCKED_NEEDS_VALUES } from '../../src/session-files.js';
 
 const __dirname = path.dirname(url.fileURLToPath(import.meta.url));
 const MCP_SERVER_PATH = path.resolve(__dirname, '../../src/mcp-server.ts');
@@ -37,9 +38,32 @@ interface McpResponse {
   result?: {
     content?: Array<{ type: string; text: string }>;
     isError?: boolean;
-    tools?: Array<{ name: string }>;
+    tools?: McpListedTool[];
   };
   error?: { code: number; message: string };
+}
+
+/** The JSON Schema keywords the tool-list assertions read. */
+interface SchemaProperty {
+  type?: string | string[];
+  pattern?: string;
+  enum?: string[];
+  maxItems?: number;
+  items?: { type?: string; maxLength?: number };
+  properties?: Record<string, SchemaProperty>;
+  required?: string[];
+}
+
+interface McpListedTool {
+  name: string;
+  inputSchema?: { properties?: Record<string, SchemaProperty> };
+}
+
+/** The `blocked` argument schema of report_outcome, from a tools/list response. */
+function blockedArgSchema(tools: McpListedTool[]): SchemaProperty {
+  const blocked = tools.find((t) => t.name === 'report_outcome')?.inputSchema?.properties?.['blocked'];
+  if (blocked === undefined) throw new Error('report_outcome has no blocked argument schema');
+  return blocked;
 }
 
 /** A fake agent socket that records every frame and replies `{ ok: true }`. */
@@ -227,6 +251,30 @@ describe('MCP server (item 85)', () => {
         'session_status',
       ].sort(),
     );
+  });
+
+  it('testReportOutcomeSchemaRequiresBlockedItem: blocked declares item as required', async () => {
+    const resp = await mcp.listTools();
+    const blocked = blockedArgSchema(resp.result!.tools!);
+    expect(blocked.required).toEqual(['item']);
+    expect(blocked.properties?.['needs']?.enum).toEqual([...BLOCKED_NEEDS_VALUES]);
+  });
+
+  it('testReportOutcomeSchemaItemPattern: the item pattern is the item-id pattern', async () => {
+    const resp = await mcp.listTools();
+    const item = blockedArgSchema(resp.result!.tools!).properties?.['item'];
+    expect(item?.pattern).toBe(ITEM_ID_PATTERN.source);
+    const pattern = new RegExp(item?.pattern ?? '');
+    expect(pattern.test('151a')).toBe(true);
+    expect(pattern.test('152')).toBe(true);
+    expect(pattern.test('151A')).toBe(false);
+    expect(pattern.test('item 151a')).toBe(false);
+  });
+
+  it('testReportOutcomeSchemaItemAllowsNull: item may be null for a run-wide hold', async () => {
+    const resp = await mcp.listTools();
+    const item = blockedArgSchema(resp.result!.tools!).properties?.['item'];
+    expect(item?.type).toEqual(['string', 'null']);
   });
 
   it('github_http_forward relays op "github_forward" (not get_token) with session id + cap token', async () => {
