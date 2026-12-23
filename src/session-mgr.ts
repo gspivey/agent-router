@@ -310,6 +310,22 @@ export interface SessionState {
    * value it recorded at fire time to notice an event that arrived meanwhile (C1 row 18).
    */
   closeTimerGeneration: number;
+  /** Resend probe of the injected prompt being watched (papercuts W1 task 10.1), if any. */
+  resendProbe?: ResendProbeState | undefined;
+  /** First-period timer of the resend probe. */
+  resendProbeTimer?: ReturnType<typeof setTimeout> | undefined;
+}
+
+/** The resend probe of one injected router or webhook prompt (C3, requirement 3.1). */
+export interface ResendProbeState {
+  /** Identifier of the monitored prompt. Injected prompts carry no id, so the probe makes one. */
+  promptId: string;
+  /** The exact prompt text a resend would deliver. */
+  originalPrompt: string;
+  /** When a real agent event last arrived for this prompt (ms since the epoch). */
+  lastEventAt: number;
+  /** Whether the probe is currently running. */
+  isActive: boolean;
 }
 
 export interface SessionManager {
@@ -474,6 +490,12 @@ export const TURN_END_CLOSE_DISABLED = 0;
  * before the inactivity timer resumes instead (papercuts W1 task 7.1, requirement 1.13).
  */
 export const TURN_END_GITHUB_ERROR_MAX_RETRIES = 3;
+
+/**
+ * Time without a real agent event after an injected router or webhook prompt is delivered,
+ * before the resend probe triggers (papercuts W1 requirement 3.1, PROMPT_RESEND_TIMEOUT_MINUTES).
+ */
+export const PROMPT_RESEND_TIMEOUT_MINUTES = 5;
 
 /** Message prefix of the `completeSession` rejection for a `github_error` verify (papercuts W1 task 7.1). */
 const GITHUB_VERIFICATION_FAILED_PREFIX = 'GitHub verification failed: ';
@@ -1099,6 +1121,8 @@ export function createSessionManager(deps: {
     // Suspended while a turn-end close timer is armed (design C1, timer precedence):
     // a usage or quota update must not re-create the timer and end the session first.
     if (state.turnEndCloseTimer !== undefined) return;
+    // Suspended while a resend probe is armed too (papercuts W1 task 10.1, requirement 3.9).
+    if (state.resendProbe?.isActive === true) return;
 
     if (state.inactivityTimer !== undefined) {
       clearTimeout(state.inactivityTimer);
@@ -1480,6 +1504,70 @@ export function createSessionManager(deps: {
     if (acp !== undefined) resetInactivityTimer(sessionId, acp);
   }
 
+  // --- Resend probe (C3; papercuts W1 task 10.1) ----------------------------
+
+  /**
+   * Stop the probe: clear its first-period timer and mark it inactive. The probe state is kept
+   * so a later cancel can match its promptId.
+   */
+  function stopResendProbe(sessionId: string): void {
+    const state = sessionStates.get(sessionId);
+    if (state === undefined) return;
+    if (state.resendProbeTimer !== undefined) {
+      clearTimeout(state.resendProbeTimer);
+      state.resendProbeTimer = undefined;
+    }
+    if (state.resendProbe !== undefined) state.resendProbe.isActive = false;
+  }
+
+  /**
+   * Arm the resend probe for an injected prompt at the moment the turn queue delivers it
+   * (papercuts W1 task 10.1, requirements 3.1, 3.7, 3.9). Not armed while the session is
+   * completing. Arming clears an inactivity timer that is already pending, so a timer last reset
+   * by an earlier notification cannot fire before the probe; resetInactivityTimer then does
+   * nothing until the probe is cancelled or stops.
+   */
+  function startResendProbe(sessionId: string, promptId: string, originalPrompt: string): void {
+    if (!registry.has(sessionId)) return;
+    const state = getOrCreateState(sessionId);
+    if (state.completionFlag || state.graceTimer !== undefined) return;
+
+    stopResendProbe(sessionId);
+    if (state.inactivityTimer !== undefined) {
+      clearTimeout(state.inactivityTimer);
+      state.inactivityTimer = undefined;
+    }
+
+    state.resendProbe = { promptId, originalPrompt, lastEventAt: Date.now(), isActive: true };
+    state.resendProbeTimer = setTimeout(() => {
+      state.resendProbeTimer = undefined;
+      onResendProbeFirstPeriodEnd(sessionId, promptId);
+    }, PROMPT_RESEND_TIMEOUT_MINUTES * 60_000);
+  }
+
+  /**
+   * Cancel the probe of `promptId` because the agent answered it with a real event (requirement
+   * 3.6), then resume the inactivity timer. A probe for another prompt, or none, is left alone.
+   */
+  function cancelResendProbe(sessionId: string, promptId: string): void {
+    const probe = sessionStates.get(sessionId)?.resendProbe;
+    if (probe === undefined || !probe.isActive || probe.promptId !== promptId) return;
+    stopResendProbe(sessionId);
+    resumeInactivityTimer(sessionId);
+  }
+
+  /**
+   * End of the first quiet period. Safe default for this task: stop the probe and resume the
+   * inactivity timer. Task 12.1 replaces it with the single resend.
+   */
+  function onResendProbeFirstPeriodEnd(sessionId: string, promptId: string): void {
+    if (!registry.has(sessionId)) return;
+    const probe = sessionStates.get(sessionId)?.resendProbe;
+    if (probe === undefined || !probe.isActive || probe.promptId !== promptId) return;
+    stopResendProbe(sessionId);
+    resumeInactivityTimer(sessionId);
+  }
+
   /**
    * Whether the session has a registered PR without `merged_at`, read from meta.json. Undefined
    * when meta.json cannot be read: the caller then must not arm (the open-PR protection is this
@@ -1602,7 +1690,14 @@ export function createSessionManager(deps: {
         for await (const notification of acp.notifications) {
           // Reset inactivity timer on every notification from the agent
           resetInactivityTimer(sessionId, acp);
-          applyTurnEndNotification(sessionId, classifyNotification(notification));
+          const classification = classifyNotification(notification);
+          applyTurnEndNotification(sessionId, classification);
+          // A real agent event answers an armed resend probe (papercuts W1 task 10.1, requirement
+          // 3.6). Usage and quota updates are not real events and leave the probe running.
+          if (classification.category !== 'usage') {
+            const probe = sessionStates.get(sessionId)?.resendProbe;
+            if (probe !== undefined && probe.isActive) cancelResendProbe(sessionId, probe.promptId);
+          }
 
           const entry = translateNotification(notification);
           try {
@@ -2001,8 +2096,14 @@ export function createSessionManager(deps: {
         throw new Error(`No active session found: ${sessionId}`);
       }
 
-      // Delegate to the per-session turn queue for serialized delivery
-      await handle.turnQueue.enqueue(prompt, source);
+      // Delegate to the per-session turn queue for serialized delivery. Router and webhook
+      // prompts arm the resend probe when the queue delivers them, not when they are queued
+      // (papercuts W1 task 10.1); arming from the enqueue result would be too late.
+      const onDelivering =
+        source === 'router' || source === 'webhook'
+          ? (): void => startResendProbe(sessionId, crypto.randomUUID(), prompt)
+          : undefined;
+      await handle.turnQueue.enqueue(prompt, source, undefined, onDelivering);
 
       log.info('Prompt injected', { sessionId, source });
 
@@ -2429,10 +2530,15 @@ export function createSessionManager(deps: {
           if (shutdownMarked) {
             // Fire-and-forget: enqueue resolves only after the agent finishes the turn,
             // and startup must not block on it.
-            turnQueue.enqueue(ROUTER_RESUME_PROMPT, 'router').catch((err: unknown) => {
-              const msg = err instanceof Error ? err.message : String(err);
-              log.warn('Resume prompt delivery failed', { sessionId, error: msg });
-            });
+            // The resume prompt is a router prompt too, so it arms the probe at delivery (Q8).
+            turnQueue
+              .enqueue(ROUTER_RESUME_PROMPT, 'router', undefined, () =>
+                startResendProbe(sessionId, crypto.randomUUID(), ROUTER_RESUME_PROMPT),
+              )
+              .catch((err: unknown) => {
+                const msg = err instanceof Error ? err.message : String(err);
+                log.warn('Resume prompt delivery failed', { sessionId, error: msg });
+              });
           }
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
