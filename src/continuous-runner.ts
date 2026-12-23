@@ -18,6 +18,7 @@ import type { GitHubClient } from './github.js';
 import { GitHubApiError } from './github.js';
 import { parseRoadmap, findNextTask } from './roadmap.js';
 import { composeCronPrompt } from './prompt.js';
+import { isPacingBlocked, loadPacingState } from './pacing-gate.js';
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -45,6 +46,9 @@ export const RETRY_BACKOFF_MINUTES: readonly number[] = [5, 15, 45];
 /** Consecutive non-merged ends that stop a run with `repeated_failure`. */
 export const REPEATED_FAILURE_LIMIT = 3;
 
+/** Delay between pacing-gate re-checks of a held continuous run. */
+export const PACING_CHECK_INTERVAL_MINUTES = 10;
+
 /** Termination reasons that the runner retries instead of stopping on. */
 const RETRYABLE_TERMINATIONS: ReadonlySet<string> = new Set([
   'timeout_inactivity',
@@ -68,7 +72,8 @@ export type ContinuousRunPhase =
   | 'session_active'  // A session is running
   | 'pending'         // setTimeout(0) queued, waiting to fire
   | 'fetching'        // Awaiting GitHub ROADMAP fetch
-  | 'spawning';       // Awaiting createSession
+  | 'spawning'        // Awaiting createSession
+  | 'held_pacing';    // Spawn held by the pacing gate; re-checked every PACING_CHECK_INTERVAL_MINUTES
 
 export interface ContinuousRunState {
   repo: string;
@@ -102,6 +107,8 @@ export interface ContinuousRunDTO {
   current_session_id: string | null;
   started_at: number;
   stopped_at?: number;
+  /** `held_pacing` only while the run is running and held by the pacing gate. */
+  phase?: 'held_pacing';
 }
 
 export interface ContinuousRunner {
@@ -177,6 +184,34 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
     const timer = setTimeout(() => {
       void _continueRun(repo, { retry });
     }, delayMs);
+    pendingTimers.set(repo, timer);
+  }
+
+  /**
+   * True when the pacing gate blocks the next spawn for this repo. Reads the current config on every
+   * call (a cron entry's startup `repoConfig` can be stale). Opencode repos are exempt: their
+   * gate command runs locally and the pacing file does not apply to them.
+   */
+  function _pacingBlocked(repo: string): boolean {
+    const config = getConfig();
+    const pacing = config.pacing;
+    if (pacing === undefined) return false;
+    const repoConfig = config.repos.find((r) => `${r.owner}/${r.name}` === repo);
+    if (repoConfig?.adapter?.type === 'opencode') return false;
+    const state = loadPacingState(pacing.pacingFilePath, Math.floor(Date.now() / 1000), log);
+    return isPacingBlocked(state, pacing) === 'blocked';
+  }
+
+  /** Holds a run before its spawn: no session, phase `held_pacing`, re-check via a retry continuation. */
+  function _holdForPacing(repo: string, state: ContinuousRunState): void {
+    state.phase = 'held_pacing';
+    log.info('Continuous runner: spawn held by pacing gate', {
+      repo,
+      recheck_minutes: PACING_CHECK_INTERVAL_MINUTES,
+    });
+    const timer = setTimeout(() => {
+      void _continueRun(repo, { retry: true });
+    }, PACING_CHECK_INTERVAL_MINUTES * 60_000);
     pendingTimers.set(repo, timer);
   }
 
@@ -275,6 +310,12 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       if (sessionMgr.hasActiveSessionForRepo(repo)) {
         log.warn('Continuous runner: collision — active session found, stopping chain', { repo });
         _stopRun(repo, 'item_failed');
+        return;
+      }
+
+      // Pacing gate: hold the spawn while the Claude usage windows are nearly used
+      if (_pacingBlocked(repo)) {
+        _holdForPacing(repo, state);
         return;
       }
 
@@ -392,6 +433,12 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       };
       runs.set(repo, state);
 
+      // Pacing gate: hold the first spawn while the Claude usage windows are nearly used
+      if (_pacingBlocked(repo)) {
+        _holdForPacing(repo, state);
+        return;
+      }
+
       // Spawn the first session
       try {
         const handle = await sessionMgr.createSession(
@@ -486,8 +533,8 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       state.stopRequested = true;
       log.info('Continuous runner: stop requested', { repo });
 
-      // Phase-aware immediate stop: if in pending phase, clear the timer and stop now
-      if (state.phase === 'pending') {
+      // Phase-aware immediate stop: if pending or held by the pacing gate, clear the timer and stop now
+      if (state.phase === 'pending' || state.phase === 'held_pacing') {
         const timer = pendingTimers.get(repo);
         if (timer !== undefined) {
           clearTimeout(timer);
@@ -517,6 +564,10 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
         }
         if (state.stopped_at !== undefined) {
           dto.stopped_at = state.stopped_at;
+        }
+        // `_stopRun` leaves phase as it was, so a run stopped while held must not report held_pacing
+        if (state.status === 'running' && state.phase === 'held_pacing') {
+          dto.phase = 'held_pacing';
         }
         return dto;
       });

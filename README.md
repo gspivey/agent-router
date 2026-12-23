@@ -414,7 +414,7 @@ agent-router stop-continuous --repo <owner/repo>  # Stop a continuous run after 
 agent-router start-continuous --repo <owner/repo> # Start a stopped continuous run now (trigger: cli)
 ```
 
-`agent-router ls` truncates session IDs to their first 8 characters for column width. Other commands accept the truncated form as a prefix when there's no ambiguity. When a continuous run is active for a repo, `ls` shows a `Continuous runs:` section above the session table with status, items completed, and the active session ID. Sessions belonging to a continuous run show a `[CONT]` badge in the ID column.
+`agent-router ls` truncates session IDs to their first 8 characters for column width. Other commands accept the truncated form as a prefix when there's no ambiguity. When a continuous run is active for a repo, `ls` shows a `Continuous runs:` section above the session table with status, items completed, and the active session ID. A run held by the `pacing` gate (its usage file is nearly used) shows `held_pacing` in the stop-reason column until a re-check releases it. Sessions belonging to a continuous run show a `[CONT]` badge in the ID column.
 
 ## How it works
 
