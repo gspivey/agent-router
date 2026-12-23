@@ -35,16 +35,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ---
 
-### 186. Update CI check wording in `src/prompt.ts`
-
-Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement task 15.1. No code dependency on the earlier items; it follows item 185 in build order.
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 15.1
-- [ ] Complete · PR: —
-
----
-
 ### 187. Blocked status, meta and guards
 
 Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -346,6 +336,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 186. Update CI check wording in `src/prompt.ts`
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 15.1. No code dependency on the earlier items; it follows item 185 in build order.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 15.1
+- [x] Complete · PR: #265
+
+---
 
 ### 185. Wire the green-PR bypass into the inactivity watchdog
 
