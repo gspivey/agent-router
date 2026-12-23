@@ -33,16 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 179. Retry turn-end closes in the runner and verify the scenario
-
-Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement tasks 8.1, 8.2, 8.3. Depends on items 176 (fire handler, for the property test) and 178 (retryable outcomes).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · tasks 8.1, 8.2, 8.3
-- [ ] Complete · PR: —
-
----
-
 ### 180. Extend `prompt` CLI command with session ID prefix resolution
 
 Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -414,6 +404,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 179. Retry turn-end closes in the runner and verify the scenario
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 8.1, 8.2, 8.3. Depends on items 176 (fire handler, for the property test) and 178 (retryable outcomes).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · tasks 8.1, 8.2, 8.3
+- [x] Complete · PR: #257
+
+---
 
 ### 178. Handle `prs_still_open`, `github_error` and the `completeSession` throws at fire time
 
