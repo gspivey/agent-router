@@ -10,7 +10,7 @@
  */
 
 /** Closed status union, mirrors `SessionMeta['status']`. */
-export type SessionStatus = 'active' | 'completed' | 'abandoned' | 'failed';
+export type SessionStatus = 'active' | 'completed' | 'abandoned' | 'failed' | 'blocked';
 
 /** A registered PR on a session, mirrors `SessionMeta['prs'][number]`. */
 export interface SessionPr {
