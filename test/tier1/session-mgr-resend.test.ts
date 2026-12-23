@@ -5,8 +5,8 @@
  *
  * The probe's first-period timer is 5 minutes (PROMPT_RESEND_TIMEOUT_MINUTES). The inactivity
  * timer is set to 10 minutes here so that the two delays never share a setTimeout value.
- * Resend (task 12.1) and the second quiet period are covered by later tasks; the first-period
- * end here only stops the probe and resumes the inactivity timer.
+ * The firing of the probe (single resend, second quiet period, drop; task 12.1) and the source
+ * filter (task 12.2) are covered further down this file.
  */
 import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from 'vitest';
 import * as fs from 'node:fs';

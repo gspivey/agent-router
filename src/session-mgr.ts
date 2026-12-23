@@ -1599,7 +1599,7 @@ export function createSessionManager(deps: {
       log.warn('session/cancel failed before resend', { sessionId, promptId, error: msg });
     }
 
-    const delivered = handle.turnQueue.enqueue(probe.originalPrompt, 'router', undefined, () =>
+    const resendEnqueued = handle.turnQueue.enqueue(probe.originalPrompt, 'router', undefined, () =>
       onResendDelivering(sessionId, promptId),
     );
     sessionFiles.appendStream(sessionId, {
@@ -1615,7 +1615,7 @@ export function createSessionManager(deps: {
       onResendProbeSecondPeriodEnd(sessionId, promptId);
     }, PROMPT_RESEND_TIMEOUT_MINUTES * 60_000);
 
-    delivered.catch((err: unknown) => {
+    resendEnqueued.catch((err: unknown) => {
       onResendEnqueueRejected(sessionId, promptId, err);
     });
   }
