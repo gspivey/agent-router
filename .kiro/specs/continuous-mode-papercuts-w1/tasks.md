@@ -88,18 +88,18 @@ Rules for every task:
     - _Requirements: 1.12, 1.13, 1.14, 1.16, 1.18_
 
 - [ ] 8. Retry turn-end closes in the runner and verify the scenario (C1)
-  - [ ] 8.1 Make `ended_without_report` ends retryable in the continuous runner (C1)
+  - [x] 8.1 Make `ended_without_report` ends retryable in the continuous runner (C1)
     - `RETRYABLE_TERMINATIONS` (`src/continuous-runner.ts:49`) is an exact-match set, so it cannot match a prefix; change the check `RETRYABLE_TERMINATIONS.has(reason)` in `notifySessionEnded` (`src/continuous-runner.ts:447`) so reasons starting with `ended_without_report` are retryable too: retry with backoff, count toward `repeated_failure`.
     - Tests: `test/tier1/continuous-runner-retryable.test.ts`: `testEndedWithoutReportIsRetryable`, `testUnknownReasonStillStopsRun`
     - Creates: `test/tier1/continuous-runner-retryable.test.ts`
     - Depends on: 7.1
     - _Requirements: 1.10_
-  - [ ] 8.2 Verify the reference scenario with a Tier 1 fake-timer test (C1)
+  - [x] 8.2 Verify the reference scenario with a Tier 1 fake-timer test (C1)
     - Run the reference scenario from requirements.md exactly under fake timers and assert the exact result: a webhook-triggered session whose agent finishes a turn with `stopReason: "end_turn"` and final message "Task complete", with no prompt injected and `turnEndCloseMinutes` = 6, closes after 6 quiet minutes via `completeSession` with reason `ended_without_report: Task complete`, and the continuous runner treats the end as retryable.
     - Tests: `test/tier1/session-mgr-turn-end.test.ts`: `testReferenceScenarioTurnEndClose`
     - Depends on: 8.1
     - _Requirements: 1.9, 1.10_
-  - [ ] 8.3 Write the property test for turn-end close timeout monotonicity (C1)
+  - [x] 8.3 Write the property test for turn-end close timeout monotonicity (C1)
     - **Property 1: Turn-End Close Timeout Monotonicity** - For any session where a `Turn_End` occurs, if `TURN_END_WAIT_MESSAGE_REGEX` matches the final message, the `Turn_End_Close_Timer` fires exactly `TURN_END_CLOSE_WAIT_MINUTES` after the `Turn_End` moment. If the regex does not match, it fires exactly `turnEndCloseMinutes` (any integer N greater than 0; `TURN_END_CLOSE_DEFAULT_MINUTES` when unset) minutes after the `Turn_End` moment.
     - **Validates: Requirements 1.2, 1.4**
     - Tests: `test/tier1/session-mgr-turn-end-props.test.ts`: `testTurnEndCloseTimeoutMonotonicity`
