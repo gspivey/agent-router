@@ -168,19 +168,19 @@ Rules for every task:
     - Depends on: 13.1
     - _Requirements: 4.1, 4.3, 4.8_
 
-- [ ] 14. Wire the green-PR bypass into the inactivity watchdog (C4)
-  - [ ] 14.1 Inject the green-PR prompt at the inactivity fire and handle its rejection (C4)
+- [x] 14. Wire the green-PR bypass into the inactivity watchdog (C4)
+  - [x] 14.1 Inject the green-PR prompt at the inactivity fire and handle its rejection (C4)
     - Add the private function `tryGreenPRBypass(sessionId: string): Promise<boolean>` inside `createSessionManager` and the constant `GREEN_PR_PROMPT_TEXT`. WHEN `Inactivity_Timer` is about to fire, after the `verify` race resolves and before the `timeout_inactivity` write (`src/session-mgr.ts:866-915`, after line 881) THEN call `tryGreenPRBypass`, which calls `checkGreenPRs`: IF it returns `true` THEN inject `GREEN_PR_PROMPT_TEXT` through `injectPrompt` with `PromptSource` `'router'` without awaiting it (it resolves only at turn end), set `green_pr_injected` to true in `meta.json`, restart `Inactivity_Timer` and return `true`; otherwise return `false` and let the termination proceed. THE injection SHALL fire at most ONCE per session, checked only at fire time. WHEN the injection promise rejects THEN log a warning, write no `prompt_injection_failed` event of your own (when `sendPrompt` fails the turn queue has already written one, `src/turn-queue.ts:60-67`; a `Session draining` rejection is only logged), and, only while `registry.has(sessionId)` and `sessionStates.has(sessionId)` still hold, clear the `Inactivity_Timer` that was just restarted and terminate the session with `timeout_inactivity` as if the bypass had not triggered; a rejection caused by `turnQueue.drain()` at shutdown (`src/session-mgr.ts:1843-1845`) or by an earlier end is only logged, so a resumable session is not marked failed.
     - Tests: `test/tier1/session-mgr-green-pr.test.ts`: `testGreenPRBypassInjectsPrompt`, `testGreenPRBypassFiresOnceOnFirstGreen`, `testGreenPRBypassDoesNotTriggerWhenNotGreen`, `testGreenPRBypassInjectionRejectionFallsThrough` (exactly one `prompt_injection_failed` entry in `stream.log`), `testGreenPRBypassRejectionAtShutdownDoesNotFailSession`, `testGreenPRBypassSkipsSecondInjectionAfterRestart` (a fresh session manager reading a `meta.json` with `green_pr_injected: true` injects nothing)
     - New names: `tryGreenPRBypass`, `GREEN_PR_PROMPT_TEXT`
     - Depends on: 13.2
     - _Requirements: 4.2, 4.4, 4.5_
-  - [ ] 14.2 Handle second timeout fire and agent completion tracking (C4)
+  - [x] 14.2 Handle second timeout fire and agent completion tracking (C4)
     - IF `Inactivity_Timer` FIRES a second time without the agent completing the green-PR prompt, terminate the session as usual (existing timeout failure path). The daemon does not poll or watch check status between fires.
     - Tests: `test/tier1/session-mgr-green-pr.test.ts`: `testGreenPRBypassRespectsSecondTimeout`
     - Depends on: 14.1
     - _Requirements: 4.6, 4.7_
-  - [ ] 14.3 Write the property test for green-PR bypass single injection (C4)
+  - [x] 14.3 Write the property test for green-PR bypass single injection (C4)
     - **Property 3: Green-PR Bypass Single Injection** - For any session with registered PRs, if the `Inactivity_Timer` fires twice, the green-PR prompt injection fires at most once per session: exactly on the first fire at which every registered PR without `merged_at` (and at least one such PR exists) is in `Green_PR_State` and the `green_pr_injected` flag is unset, and the second fire terminates the session without a second injection.
     - **Validates: Requirements 4.4, 4.5, 4.6**
     - Tests: `test/tier1/session-mgr-green-pr-props.test.ts`: `testGreenPRBypassSingleInjection`
