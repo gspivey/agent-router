@@ -62,7 +62,7 @@ interface FakeAcp {
   releaseHeld(): void;
 }
 
-function fakeAcp(): FakeAcp {
+function fakeAcp(options: { endTurnDuringStart?: boolean } = {}): FakeAcp {
   const queued: ACPNotification[] = [];
   let wake: (() => void) | undefined;
   const turnEndHandlers: Array<(stopReason: string | undefined) => void> = [];
@@ -93,7 +93,13 @@ function fakeAcp(): FakeAcp {
   const acp: ACPClient = {
     initialize: () => Promise.resolve(),
     newSession: () => Promise.resolve('acp-1'),
-    newSessionWithPrompt: () => Promise.resolve('acp-1'),
+    newSessionWithPrompt: () => {
+      // A fast first turn can report its end before createSession registers the session.
+      if (options.endTurnDuringStart === true) {
+        for (const handler of turnEndHandlers) handler('end_turn');
+      }
+      return Promise.resolve('acp-1');
+    },
     loadSession: () => Promise.resolve(),
     sendPrompt: (prompt: string) => {
       sent.push(prompt);
@@ -171,8 +177,12 @@ interface Setup {
   handle: SessionHandle;
 }
 
-async function startSession(turnEndCloseMinutes?: number, inactivityMinutes = 5): Promise<Setup> {
-  const fake = fakeAcp();
+async function startSession(
+  turnEndCloseMinutes?: number,
+  inactivityMinutes = 5,
+  options: { endTurnDuringStart?: boolean } = {},
+): Promise<Setup> {
+  const fake = fakeAcp(options);
   const mgr = createSessionManager({
     db,
     sessionFiles: sf,
@@ -221,6 +231,12 @@ describe('the close timer arms at a turn end (papercuts W1 task 2.1, Requirement
 
     expect(armedHandles(3 * 60_000).length).toBeGreaterThan(0);
     expect(armedHandles(SIX_MIN_MS)).toHaveLength(0);
+  });
+
+  it('arms the close timer when the first turn ends before createSession registers the session', async () => {
+    await startSession(6, 5, { endTurnDuringStart: true });
+
+    expect(armedHandles(SIX_MIN_MS).length).toBeGreaterThan(0);
   });
 
   it('testSessionManagerReadsSixWhenUnset', async () => {

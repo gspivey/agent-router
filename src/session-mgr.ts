@@ -1201,12 +1201,17 @@ export function createSessionManager(deps: {
   }
 
   /**
-   * Arm the close timer unless the session is not registered or its turn queue holds a
-   * prompt (requirement 1.17: a hung turn with a prompt queued behind it is never closed).
+   * Arm the close timer unless the session is neither registered nor still starting, or its
+   * turn queue holds a prompt (requirement 1.17: a hung turn with a prompt queued behind it is
+   * never closed). A turn end can arrive before createSession registers the session, when the
+   * first prompt's response shares a read with session/new; the starting entry covers that gap.
    */
   function armTurnEndCloseIfIdle(sessionId: string, finalMessage: string): void {
     const handle = registry.get(sessionId);
-    if (handle === undefined || handle.turnQueue.pending() > 0) return;
+    const starting = startingSessions.get(sessionId);
+    if (handle === undefined && starting === undefined) return;
+    if (starting?.aborted === true) return;
+    if ((handle?.turnQueue.pending() ?? 0) > 0) return;
     resetTurnEndCloseTimer(sessionId, finalMessage);
   }
 
