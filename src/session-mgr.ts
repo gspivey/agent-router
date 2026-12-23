@@ -460,6 +460,12 @@ export const TURN_END_CLOSE_WAIT_MINUTES = 45;
 export const TURN_END_WAIT_MESSAGE_REGEX =
   /background|when it finishes|once it finishes|still running|waiting (for|on)|will (run|check|continue|resume)|in progress|after (it|the build|ci)/i;
 
+/** `sessionTimeout.turnEndCloseMinutes` value that disables the close timer (C1). */
+export const TURN_END_CLOSE_DISABLED = 0;
+
+/** Final messages that say the agent hit a usage limit: the session is never closed on them (C1). */
+export const TURN_END_LIMIT_MESSAGE_REGEX = /hit your .{0,20}limit|usage limit|rate.?limit/i;
+
 /** Per-session state of the turn-end close timer (C1). */
 export interface TurnEndCloseTimerState {
   /** When the timer was last armed (ms since the epoch). */
@@ -470,6 +476,13 @@ export interface TurnEndCloseTimerState {
   isActive: boolean;
   /** When the armed timer fires (ms since the epoch). */
   scheduledFiresAt: number;
+  /** A quota meter reported `exceeded` after the last agent message: no arming (cleared by a message). */
+  quotaExceeded: boolean;
+  /**
+   * Whether the session has a registered PR without `merged_at`. Unfilled (undefined) until the
+   * first Turn_End or agent message reads meta.json; never defaulted to "no open PR".
+   */
+  hasOpenPR?: boolean;
 }
 
 /** The notification categories the turn-end, resend and quiet-time logic depend on (C1). */
@@ -1167,7 +1180,13 @@ export function createSessionManager(deps: {
   /** The close-timer state of a session, created on first use. */
   function turnEndCloseOf(sessionId: string): TurnEndCloseTimerState {
     const state = getOrCreateState(sessionId);
-    state.turnEndClose ??= { startedAt: 0, finalMessage: '', isActive: false, scheduledFiresAt: 0 };
+    state.turnEndClose ??= {
+      startedAt: 0,
+      finalMessage: '',
+      isActive: false,
+      scheduledFiresAt: 0,
+      quotaExceeded: false,
+    };
     return state.turnEndClose;
   }
 
@@ -1240,13 +1259,36 @@ export function createSessionManager(deps: {
   }
 
   /**
+   * Whether the session has a registered PR without `merged_at`, read from meta.json. Undefined
+   * when meta.json cannot be read: the caller then must not arm (the open-PR protection is this
+   * check alone on the unwired verify path).
+   */
+  function readHasOpenPR(sessionId: string): boolean | undefined {
+    try {
+      const meta = sessionFiles.readMeta(sessionId);
+      return meta.prs.some((pr) => pr.merged_at === undefined);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log.warn('Close timer not armed: could not read session meta for the open-PR check', {
+        sessionId,
+        error: msg,
+      });
+      return undefined;
+    }
+  }
+
+  /**
    * Arm the close timer unless the session is neither registered nor still starting, is
-   * completing (completionFlag set or a grace period running), or its turn queue holds a
-   * prompt (requirement 1.17: a hung turn with a prompt queued behind it is never closed).
+   * completing (completionFlag set or a grace period running), its turn queue holds a prompt
+   * (requirement 1.17: a hung turn with a prompt queued behind it is never closed), the close
+   * is disabled, the final message reports a usage limit, a quota meter is exhausted, or a
+   * registered PR is still open (arm-time guards, requirements 1.3, 1.5, 1.6, 1.19).
    * A turn end can arrive before createSession registers the session, when the first
    * prompt's response shares a read with session/new; the starting entry covers that gap.
+   * `atTurnEnd` refreshes the open-PR state from meta.json; an agent message chunk reuses it
+   * and reads meta.json only while it is still unfilled.
    */
-  function armTurnEndCloseIfIdle(sessionId: string, finalMessage: string): void {
+  function armTurnEndCloseIfIdle(sessionId: string, finalMessage: string, atTurnEnd: boolean): void {
     const handle = registry.get(sessionId);
     const starting = startingSessions.get(sessionId);
     if (handle === undefined && starting === undefined) return;
@@ -1254,6 +1296,16 @@ export function createSessionManager(deps: {
     const state = sessionStates.get(sessionId);
     if (state?.completionFlag === true || state?.graceTimer !== undefined) return;
     if ((handle?.turnQueue.pending() ?? 0) > 0) return;
+    if (turnEndCloseMinutes === TURN_END_CLOSE_DISABLED) return;
+    if (TURN_END_LIMIT_MESSAGE_REGEX.test(finalMessage)) return;
+    const close = turnEndCloseOf(sessionId);
+    if (close.quotaExceeded) return;
+    if (atTurnEnd || close.hasOpenPR === undefined) {
+      const openPR = readHasOpenPR(sessionId);
+      if (openPR === undefined) return;
+      close.hasOpenPR = openPR;
+    }
+    if (close.hasOpenPR) return;
     resetTurnEndCloseTimer(sessionId, finalMessage);
   }
 
@@ -1264,7 +1316,7 @@ export function createSessionManager(deps: {
   function registerTurnEndHandler(sessionId: string, acp: ACPClient): void {
     acp.onTurnEnd?.((stopReason) => {
       if (stopReason !== 'end_turn') return;
-      armTurnEndCloseIfIdle(sessionId, sessionStates.get(sessionId)?.turnEndClose?.finalMessage ?? '');
+      armTurnEndCloseIfIdle(sessionId, sessionStates.get(sessionId)?.turnEndClose?.finalMessage ?? '', true);
     });
   }
 
@@ -1295,8 +1347,9 @@ export function createSessionManager(deps: {
       case 'agent_message': {
         const close = turnEndCloseOf(sessionId);
         close.finalMessage += classification.text ?? '';
+        close.quotaExceeded = false;
         cancelTurnEndCloseTimer(sessionId);
-        armTurnEndCloseIfIdle(sessionId, close.finalMessage);
+        armTurnEndCloseIfIdle(sessionId, close.finalMessage, false);
         return;
       }
       case 'tool_call':
@@ -1307,6 +1360,11 @@ export function createSessionManager(deps: {
         cancelTurnEndCloseTimer(sessionId);
         return;
       case 'usage':
+        // Only an exhausted quota meter matters here: it blocks arming and cancels an armed timer.
+        if (classification.quotaExceeded === true) {
+          turnEndCloseOf(sessionId).quotaExceeded = true;
+          cancelTurnEndCloseTimer(sessionId);
+        }
         return;
     }
   }
@@ -1746,6 +1804,10 @@ export function createSessionManager(deps: {
 
       // Upsert session-PR mapping in DB (re-registration from a new session wins)
       db.insertSession(repo, prNumber, sessionId);
+
+      // A registered PR is open until verified: it blocks the close timer (requirement 1.6).
+      turnEndCloseOf(sessionId).hasOpenPR = true;
+      cancelTurnEndCloseTimer(sessionId);
 
       // Read current meta and append PR entry
       const meta = sessionFiles.readMeta(sessionId);
