@@ -30,8 +30,8 @@ Rules for every task:
     - Depends on: 1.1
     - _Requirements: 1.6, 1.7, 1.8_
 
-- [ ] 2. Opencode launch builder (C2)
-  - [ ] 2.1 Add `buildOpencodeLaunch` (C2)
+- [x] 2. Opencode launch builder (C2)
+  - [x] 2.1 Add `buildOpencodeLaunch` (C2)
     - Create `src/adapters/opencode-launch.ts` exporting `buildOpencodeLaunch(input: OpencodeLaunchInput): OpencodeLaunch` per design C2: `file`, `args` and `env` exactly as "Command line and environment" gives, with `OPENCODE_CONFIG_CONTENT` holding the `permission` map (eight `allow` tools, seven `deny` tools) and one `mcp` entry per `McpServerEntry` (`command: [command, ...args]`, `environment` built from the `env` pairs, `type: 'local'`, `enabled: true`), `mcp` omitted for an empty list. Verify A2 first (`src/acp.ts:20-42`). The test asserts the exact `args` with and without a session id and with a two-element `gateCommand`, that a prompt starting with `-` is preceded by `--` in `args`, parses the JSON of `OPENCODE_CONFIG_CONTENT` and compares it with the expected object, and asserts `--auto` is absent from `args`.
     - Creates: `src/adapters/opencode-launch.ts`, `test/tier1/opencode-launch.test.ts`
     - New names: `buildOpencodeLaunch`, `OpencodeLaunchInput`, `OpencodeLaunch`, `OPENCODE_CONFIG_CONTENT`
