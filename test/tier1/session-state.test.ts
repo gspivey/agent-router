@@ -12,6 +12,7 @@ describe('SessionState type', () => {
       graceTimer: undefined,
       completionFlag: false,
       completing: false,
+      closeTimerGeneration: 0,
     };
 
     expect(state.inactivityTimer).toBeUndefined();
@@ -28,6 +29,7 @@ describe('SessionState type', () => {
       graceTimer: timer,
       completionFlag: true,
       completing: true,
+      closeTimerGeneration: 0,
     };
 
     expect(state.inactivityTimer).toBe(timer);
@@ -48,10 +50,12 @@ describe('SessionState type', () => {
       graceTimer: undefined,
       completionFlag: false,
       completing: false,
+      closeTimerGeneration: 0,
     };
 
     const keys = Object.keys(state).sort();
     expect(keys).toEqual([
+      'closeTimerGeneration',
       'completing',
       'completionFlag',
       'graceTimer',
