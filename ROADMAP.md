@@ -33,15 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 204. Web-auth email check matches what the middleware sees
-
-Read `BACKLOG.md § P2.77` in full, then implement it. It has no dependency on other open items.
-
-- Spec: `BACKLOG.md § P2.77`
-- [ ] Complete · PR: —
-
----
-
 ### 163. Opencode launch builder
 
 Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -583,6 +574,15 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 204. Web-auth email check matches what the middleware sees
+
+Read `BACKLOG.md § P2.77` in full, then implement it. It has no dependency on other open items.
+
+- Spec: `BACKLOG.md § P2.77`
+- [x] Complete · PR: #240
+
+---
 
 ### 162. Opencode event mapper and fake binary
 
