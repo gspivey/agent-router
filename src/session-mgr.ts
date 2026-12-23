@@ -466,6 +466,28 @@ export const TURN_END_CLOSE_DISABLED = 0;
 /** Final messages that say the agent hit a usage limit: the session is never closed on them (C1). */
 export const TURN_END_LIMIT_MESSAGE_REGEX = /hit your .{0,20}limit|usage limit|rate.?limit/i;
 
+/** Longest detail kept from the final message in a turn-end close's termination reason (C1). */
+export const TURN_END_CLOSE_MAX_LINE_LENGTH = 160;
+
+/** Prefix of the termination reason a turn-end close passes to completeSession (C1). */
+export const AGENT_END_REASON_TURN_END = 'ended_without_report';
+
+/**
+ * The termination reason a fired close timer passes to completeSession: the prefix, then ": ",
+ * then the first non-empty line of the final message, trimmed and cut to
+ * TURN_END_CLOSE_MAX_LINE_LENGTH characters, or "(empty)" when no line is non-empty (requirement 1.9).
+ * Characters are counted by code point, so a cut never splits a surrogate pair.
+ */
+export function turnEndCloseReason(finalMessage: string): string {
+  const line = finalMessage
+    .split(/\r?\n/)
+    .map((candidate) => candidate.trim())
+    .find((candidate) => candidate.length > 0);
+  const detail =
+    line === undefined ? '(empty)' : [...line].slice(0, TURN_END_CLOSE_MAX_LINE_LENGTH).join('');
+  return `${AGENT_END_REASON_TURN_END}: ${detail}`;
+}
+
 /** Per-session state of the turn-end close timer (C1). */
 export interface TurnEndCloseTimerState {
   /** When the timer was last armed (ms since the epoch). */
@@ -1193,8 +1215,8 @@ export function createSessionManager(deps: {
   /**
    * Arm the close timer with `finalMessage` as the candidate final message, replacing any
    * armed timer. The delay is TURN_END_CLOSE_WAIT_MINUTES when the message matches
-   * TURN_END_WAIT_MESSAGE_REGEX, otherwise turnEndCloseMinutes. The callback is a placeholder
-   * until the firing task (5.1) closes the session from it.
+   * TURN_END_WAIT_MESSAGE_REGEX, otherwise turnEndCloseMinutes. When it fires it closes the
+   * session (fireTurnEndClose).
    */
   function resetTurnEndCloseTimer(sessionId: string, finalMessage: string): void {
     disarmTurnEndCloseTimer(sessionId);
@@ -1221,9 +1243,26 @@ export function createSessionManager(deps: {
     state.turnEndCloseTimer = setTimeout(() => {
       state.turnEndCloseTimer = undefined;
       close.isActive = false;
-      const handle = registry.get(sessionId);
-      if (handle !== undefined) resetInactivityTimer(sessionId, handle.acp);
+      fireTurnEndClose(sessionId);
     }, minutes * 60_000);
+  }
+
+  /**
+   * Close the session from its fired close timer (requirement 1.9). A session that is no longer
+   * registered is left alone (requirement 1.15). A rejected completeSession is logged, the close
+   * timer is disarmed and the suspended inactivity timer resumes, so no rejection goes unhandled
+   * and the session keeps a watchdog (requirement 1.18).
+   */
+  function fireTurnEndClose(sessionId: string): void {
+    if (!registry.has(sessionId)) return;
+    const reason = turnEndCloseReason(turnEndCloseOf(sessionId).finalMessage);
+    manager.completeSession(sessionId, reason).catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      log.error('turn-end close: completeSession failed', { sessionId, error: msg });
+      disarmTurnEndCloseTimer(sessionId);
+      const acp = acpOf(sessionId);
+      if (acp !== undefined) resetInactivityTimer(sessionId, acp);
+    });
   }
 
   /**
