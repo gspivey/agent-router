@@ -20,6 +20,8 @@ export interface SessionTimeoutConfig {
   inactivityMinutes: number;
   maxLifetimeMinutes: number;
   gracePeriodAfterMergeSeconds: number;
+  /** Minutes after a turn ends without a report before the session is closed. Unset = default (6). */
+  turnEndCloseMinutes?: number;
 }
 
 export interface TrustedProxyConfig {
@@ -259,6 +261,7 @@ export function validateConfig(config: unknown): AgentRouterConfig {
   let inactivityMinutes = 5;
   let maxLifetimeMinutes = 120;
   let gracePeriodAfterMergeSeconds = 60;
+  let turnEndCloseMinutes: number | undefined;
   if (rawSessionTimeout !== undefined) {
     if (!isRecord(rawSessionTimeout)) {
       throw new FatalError('Invalid "sessionTimeout": must be an object');
@@ -276,6 +279,13 @@ export function validateConfig(config: unknown): AgentRouterConfig {
         throw new FatalError('Invalid "sessionTimeout.maxLifetimeMinutes": must be a positive integer');
       }
       maxLifetimeMinutes = val;
+    }
+    if (rawSessionTimeout['turnEndCloseMinutes'] !== undefined) {
+      const val = rawSessionTimeout['turnEndCloseMinutes'];
+      if (typeof val !== 'number' || !Number.isInteger(val) || val < 0) {
+        throw new FatalError('Invalid "sessionTimeout.turnEndCloseMinutes": must be a non-negative integer');
+      }
+      turnEndCloseMinutes = val;
     }
     if (inactivityMinutes > maxLifetimeMinutes) {
       throw new FatalError(
@@ -897,7 +907,12 @@ export function validateConfig(config: unknown): AgentRouterConfig {
     webhookSecret,
     kiroPath,
     rateLimit: { perPRSeconds },
-    sessionTimeout: { inactivityMinutes, maxLifetimeMinutes, gracePeriodAfterMergeSeconds },
+    sessionTimeout: {
+      inactivityMinutes,
+      maxLifetimeMinutes,
+      gracePeriodAfterMergeSeconds,
+      ...(turnEndCloseMinutes !== undefined ? { turnEndCloseMinutes } : {}),
+    },
     repos,
     cron: cronEntries,
     controlPort,
