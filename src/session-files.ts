@@ -45,6 +45,12 @@ export interface SessionMeta {
    * resumeSessions() abandons a shutdown-marked session once this reaches 2.
    */
   resume_count?: number;
+  /**
+   * Whether the green-PR prompt has already been injected for this session (papercuts W1 task
+   * 13.1, Requirement 4.4). The only copy of the flag; absent means false. Checked only when the
+   * inactivity timer fires, so a daemon restart and resume cannot cause a second injection.
+   */
+  green_pr_injected?: boolean;
   prs: Array<{ repo: string; pr_number: number; registered_at: number; merged_at?: number }>;
   /** Project name this session is bound to for write operations. */
   bound_project?: string;

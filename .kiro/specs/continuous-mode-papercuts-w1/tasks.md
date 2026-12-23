@@ -155,14 +155,14 @@ Rules for every task:
     - Depends on: 12.2
 
 - [ ] 13. Evaluate the green-PR state (C4)
-  - [ ] 13.1 Add the persisted flag and the evaluation helper (C4)
+  - [x] 13.1 Add the persisted flag and the evaluation helper (C4)
     - Add the optional field `green_pr_injected?: boolean` to `SessionMeta` (`src/session-files.ts:13`), the only copy of the flag (snake_case like `shutdown_at` and `resume_count`; there is no in-memory field), and the private function `checkGreenPRs(sessionId: string): Promise<boolean>` inside `createSessionManager` (async: it performs GitHub calls). It returns `true` only when the session is in green state and `green_pr_injected` is not set in `meta.json`, and `false` otherwise; reading the flag from `meta.json` means a daemon restart and resume cannot cause a second injection. This task returns `false` when `meta.prs` is empty or every entry has `merged_at`, and when the flag is set, and `false` for every other session until task 13.2 adds the GitHub evaluation.
     - Tests: `test/tier1/session-mgr-green-pr.test.ts`: `testGreenPRFlagStartsUnset`, `testCheckGreenPRsFalseWithoutRegisteredPRs`, `testCheckGreenPRsFalseWhenFlagSet` (a fresh session manager reading a `meta.json` with `green_pr_injected: true`)
     - Creates: `test/tier1/session-mgr-green-pr.test.ts`
     - New names: `green_pr_injected`, `checkGreenPRs`
     - Depends on: 12.1
     - _Requirements: 4.1, 4.4_
-  - [ ] 13.2 Evaluate each registered PR against GitHub (C4)
+  - [x] 13.2 Evaluate each registered PR against GitHub (C4)
     - In `checkGreenPRs`, skip each `meta.prs` entry that has `merged_at` (it is already merged) and require at least one entry without it, so a session whose PRs are all merged is not green. For each remaining entry (its `repo` is `owner/name`; split it into `owner` and `repo`), call `getPullState(owner, repo, prNumber)` (`src/github.ts:44`) with the entry's `pr_number` and require `state === 'open'` and a non-null `headSha`, then call `getCheckRunsForRef(owner, repo, headSha)` (`src/github.ts:51`): a PR is in `Green_PR_State` only when it is open, has a non-null `headSha`, and every check concluded `success` or `skipped` (zero check runs, a `null` conclusion, any other conclusion such as cancelled, timed out, action required or stale, a closed PR or a `null` `headSha` means NOT green). WHEN the `github` client is missing (`github?: GitHubClient`, `src/session-mgr.ts:482`), a GitHub call throws, or the response is not 200 THEN treat the PR as not green and log a warning. Nothing calls `checkGreenPRs` yet; task 14.1 wires it.
     - Tests: `test/tier1/session-mgr-green-pr.test.ts`: `testCheckGreenPRsTrueWhenAllOpenPRsGreen`, `testCheckGreenPRsFalseWhenAnyPRNotGreen`, `testGreenPRBypassZeroChecksNotGreen`, `testGreenPRBypassCancelledConclusionsNotGreen`, `testGreenPRBypassClosedPROrNullHeadShaNotGreen`, `testGreenPRBypassSkipsMergedPR` (one merged and one open green PR: green), `testGreenPRBypassAllMergedNotGreen`, `testGreenPRBypassGithubUnavailableNotGreen`
     - Depends on: 13.1

@@ -9,7 +9,7 @@ import { createEventQueue } from './queue.js';
 import type { ACPClient, ACPNotification, McpServerEntry } from './acp.js';
 import type { SessionTimeoutConfig } from './config.js';
 import { isCommentCommand, extractCommentIds } from './comment-tracker.js';
-import type { GitHubClient } from './github.js';
+import type { GitHubClient, CheckRunSummary } from './github.js';
 import type { VerifySessionFn, VerifyResult } from './verify-session.js';
 import type { TurnQueue } from './turn-queue.js';
 import { createTurnQueue } from './turn-queue.js';
@@ -535,6 +535,74 @@ export function turnEndCloseReason(finalMessage: string): string {
   return `${AGENT_END_REASON_TURN_END}: ${detail}`;
 }
 
+/**
+ * Whether a PR's check runs are all green (papercuts W1 task 13.2, Requirement 4.1). Every check
+ * must have concluded `success` or `skipped`. Zero checks, a `null` conclusion, or any other
+ * conclusion (cancelled, timed out, action required, stale, failure) is not green.
+ */
+export function isChecksGreen(checkRuns: CheckRunSummary[]): boolean {
+  if (checkRuns.length === 0) return false;
+  return checkRuns.every((cr) => cr.conclusion === 'success' || cr.conclusion === 'skipped');
+}
+
+/**
+ * Whether one registered PR is in `Green_PR_State` (papercuts W1 task 13.2, Requirement 4.1, 4.8).
+ * The PR must be open with a non-null head sha and green checks. A malformed `repo`, a missing
+ * client, or a thrown GitHub call is not green and is logged.
+ */
+async function isPRGreen(
+  pr: SessionMeta['prs'][number],
+  github: GitHubClient | undefined,
+  log: Logger,
+): Promise<boolean> {
+  const slash = pr.repo.indexOf('/');
+  if (slash < 1 || slash === pr.repo.length - 1) {
+    log.warn('Green-PR check: malformed repo, treating PR as not green', { repo: pr.repo, pr_number: pr.pr_number });
+    return false;
+  }
+  if (github === undefined) {
+    log.warn('Green-PR check: no GitHub client, treating PR as not green', { repo: pr.repo, pr_number: pr.pr_number });
+    return false;
+  }
+  const owner = pr.repo.slice(0, slash);
+  const name = pr.repo.slice(slash + 1);
+  try {
+    const pull = await github.getPullState(owner, name, pr.pr_number);
+    if (pull.state !== 'open' || pull.headSha === null) return false;
+    const checkRuns = await github.getCheckRunsForRef(owner, name, pull.headSha);
+    return isChecksGreen(checkRuns);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    log.warn('Green-PR check: GitHub error, treating PR as not green', {
+      repo: pr.repo,
+      pr_number: pr.pr_number,
+      error: msg,
+    });
+    return false;
+  }
+}
+
+/**
+ * Whether a session is in green state (papercuts W1 tasks 13.1 and 13.2, Requirement 4.1, 4.4).
+ * True only when `green_pr_injected` is unset, at least one PR has no `merged_at`, and every such
+ * PR is in `Green_PR_State`. PRs with `merged_at` are skipped, so an all-merged session is not
+ * green. Stops at the first PR that is not green. Takes its dependencies as parameters so it can
+ * be tested without a session manager.
+ */
+export async function isSessionGreen(
+  meta: Pick<SessionMeta, 'prs' | 'green_pr_injected'>,
+  github: GitHubClient | undefined,
+  log: Logger,
+): Promise<boolean> {
+  if (meta.green_pr_injected === true) return false;
+  const unmerged = meta.prs.filter((pr) => pr.merged_at === undefined);
+  if (unmerged.length === 0) return false;
+  for (const pr of unmerged) {
+    if (!(await isPRGreen(pr, github, log))) return false;
+  }
+  return true;
+}
+
 /** Per-session state of the turn-end close timer (C1). */
 export interface TurnEndCloseTimerState {
   /** When the timer was last armed (ms since the epoch). */
@@ -743,6 +811,23 @@ export function createSessionManager(deps: {
   const mcpServerCommand = deps.mcpServerCommand;
   const extraEnv = deps.extraEnv;
   const useWorkerUid = deps.useWorkerUid ?? false;
+
+  /**
+   * Green-PR state of a session (papercuts W1 task 13.1, Requirement 4.4). Reads meta.json at call
+   * time, so the persisted `green_pr_injected` flag holds across a daemon restart. Nothing calls it
+   * until task 14.1 wires it into the inactivity watchdog.
+   */
+  async function checkGreenPRs(sessionId: string): Promise<boolean> {
+    let meta: SessionMeta;
+    try {
+      meta = sessionFiles.readMeta(sessionId);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log.warn('Green-PR check: could not read session meta, treating as not green', { sessionId, error: msg });
+      return false;
+    }
+    return isSessionGreen(meta, github, log);
+  }
   const agentSocketPath = deps.agentSocketPath;
   const installHooksForSession = deps.installHooksForSession;
   const timeout = deps.sessionTimeout ?? DEFAULT_SESSION_TIMEOUT;

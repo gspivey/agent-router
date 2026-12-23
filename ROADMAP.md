@@ -33,14 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 184. Evaluate the green-PR state
-
-Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement tasks 13.1, 13.2. Depends on item 183 (the resend probe firing logic).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · tasks 13.1, 13.2
-- [ ] Complete · PR: —
-
 ---
 
 ### 185. Wire the green-PR bypass into the inactivity watchdog
@@ -364,6 +356,14 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 184. Evaluate the green-PR state
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 13.1, 13.2. Depends on item 183 (the resend probe firing logic).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · tasks 13.1, 13.2
+- [x] Complete · PR: #263
 
 ### 183. Fire the resend probe, drop and filter
 
