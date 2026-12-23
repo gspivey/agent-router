@@ -35,16 +35,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ---
 
-### 191. Check watchdog probes and resolver
-
-Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement tasks 5.1, 5.2. No code dependency on the earlier items; it follows item 190 in build order.
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 5.1, 5.2
-- [ ] Complete · PR: —
-
----
-
 ### 192. Check watchdog poll and health
 
 Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -296,6 +286,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 191. Check watchdog probes and resolver
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 5.1, 5.2. No code dependency on the earlier items; it follows item 190 in build order.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 5.1, 5.2
+- [x] Complete · PR: #270
+
+---
 
 ### 190. Blocked surfaces
 

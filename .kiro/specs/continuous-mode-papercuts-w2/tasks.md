@@ -67,13 +67,13 @@ Rules for every task:
     - Tests: `test/tier1/notify.test.ts`: `testShouldNotifyBlockedWhenListed` (regression guard). `test/tier1/continuous-runner.test.ts`: `testBlockedEndStopsRunWithItemFailed` (regression guard).
     - Depends on: 1.1
     - _Requirements: 1.9, 1.11_
-- [ ] 5. Check watchdog probes and resolver (pull request 5)
-  - [ ] 5.1 Add the GitHub probe methods (C5)
+- [x] 5. Check watchdog probes and resolver (pull request 5)
+  - [x] 5.1 Add the GitHub probe methods (C5)
     - In `src/github.ts` add `ProbeResult<T>`, `CombinedStatusSummary` and `CiProbeClient` as in design C5, and change `createGitHubClient` to return `GitHubClient & CiProbeClient`. Implement `probeCheckRuns`, `probeActionsRuns` (map each run in the response body; `waiting`, `pending`, `requested` become `queued`) and `probeCombinedStatus` on top of the internal `request` helper, catching `GitHubApiError` into `{ status: err.status, data: null }`. Do not add the methods to `GitHubClient`, so the existing `GitHubClient` test doubles keep compiling.
     - Tests: `test/tier1/github.test.ts`: `testProbeCheckRunsReturnsRuns`, `testProbeCheckRunsReturnsStatusOnForbidden`, `testProbeActionsRunsMapsStatuses`, `testProbeCombinedStatusReturnsStatuses`, `testProbeReturnsZeroStatusOnTimeout`.
     - New names: `ProbeResult`, `CombinedStatusSummary`, `CiProbeClient`, `probeCheckRuns`, `probeActionsRuns`, `probeCombinedStatus`
     - _Requirements: 2.1_
-  - [ ] 5.2 Add `resolveCiSignal` and `shouldLogDegraded` (C6)
+  - [x] 5.2 Add `resolveCiSignal` and `shouldLogDegraded` (C6)
     - In `src/check-watchdog.ts` add `CI_DEGRADED_LOG_INTERVAL_MS` (3600000), `CiSignal` (with the field `unknownSources`), `resolveCiSignal(checkRuns, actions, combined)` and `shouldLogDegraded(lastLoggedAtMs, nowMs)` exactly as in design C6. Both are pure and not yet called. `resolveCiSignal` follows the definitions of design C6 for when a fallback signal is unknown and a repo is blind (they are not restated here), so one source alone is never taken as the CI result.
     - **Property 2: Degraded log rate limit** - For any `lastLoggedAtMs` and `nowMs`, `shouldLogDegraded` is `true` exactly when `lastLoggedAtMs` is undefined or `nowMs - lastLoggedAtMs >= CI_DEGRADED_LOG_INTERVAL_MS`, so at most one log falls in any 3600000 ms window.
     - **Validates: Requirements 2.3**
