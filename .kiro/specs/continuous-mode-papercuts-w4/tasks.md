@@ -110,14 +110,14 @@ Rules for every task:
     - Depends on: 7.1
     - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5_
 
-- [ ] 8. Pacing hold (C7)
-  - [ ] 8.1 Hold a continuous run while the gate blocks (C7)
+- [x] 8. Pacing hold (C7)
+  - [x] 8.1 Hold a continuous run while the gate blocks (C7)
     - In `src/continuous-runner.ts`, add `'held_pacing'` to `ContinuousRunPhase`, export `PACING_CHECK_INTERVAL_MINUTES` (10), add the private helpers `_pacingBlocked(repo: string)` (which reads `getConfig().repos` on every call) and `_holdForPacing` of design C7, call the gate in `_continueRun` (after the collision check, before `state.phase = 'spawning'`) and in `startRun` (after `runs.set`, before `createSession`), and extend the `requestStop` immediate-stop branch to phase `held_pacing`. Verify A5 first. The test (fake timers, a pacing file in a temp directory, the stubs of `test/tier1/continuous-runner.test.ts`) asserts: with `pct_5h` 0.95 and a `kiro` repo `startRun` creates no session and the run phase is `held_pacing`; after 10 minutes with the file now at 0.5, `createSession` is called once and the run is not stopped with `no_progress`; after 10 minutes with the file still blocked there is still no session and the phase is `held_pacing` again; `requestStop` while held stops the run at once with `operator_request` and no timer fires later; `shutdown()` while held clears the timer; an `opencode` repo spawns despite 0.95, including when `startRun` is given a stale `repoConfig` without the adapter while `getConfig()` returns the opencode one; with no `pacing` config the runner reads no pacing file and logs no pacing line; an `opencode` repo reads no pacing file either; and a held run is gone after a restart, since runs are in memory only: `listRuns` of a second `ContinuousRunner` built with the same stubs has no entry for the repo (Requirement 6.10).
     - Creates: `test/tier1/continuous-runner-pacing.test.ts`
     - New names: `PACING_CHECK_INTERVAL_MINUTES`, `held_pacing`, `_pacingBlocked`, `_holdForPacing`
     - Depends on: 7.2
     - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.9, 6.10_
-  - [ ] 8.2 Show a held run in `listRuns` and `agent-router ls` (C7)
+  - [x] 8.2 Show a held run in `listRuns` and `agent-router ls` (C7)
     - Add `phase?: 'held_pacing'` to `ContinuousRunDTO` and set it in `listRuns` while the run is held. Create `src/ls-format.ts` exporting `formatContinuousRunLine(run: ContinuousRunLine): string` and `formatTime`, moved out of `renderContinuousRuns` and `formatTime` in `bin/agent-router.ts` (`:360-400`; verify first), with the stop-reason label `run.stop_reason !== undefined ? ... : run.phase === 'held_pacing' ? '  held_pacing' : ''`; `bin/agent-router.ts` imports both, gives `ContinuousRunDTOLike` the field `phase?: string`, and writes `formatContinuousRunLine(run)` for each run. `bin/agent-router.ts` calls `main()` on import (`:1253`), so the test imports `src/ls-format.ts` instead. The test asserts a held run's line contains `RUNNING` and `held_pacing`, an ordinary running run's line has no `held_pacing`, a stopped run keeps its `stop_reason`, and `listRuns` has `phase` only while the run is running and held (a run stopped by `requestStop` while held has none).
     - Creates: `src/ls-format.ts`, `test/tier1/ls-held-pacing.test.ts`
     - New names: `phase`, `formatContinuousRunLine`, `ContinuousRunLine`

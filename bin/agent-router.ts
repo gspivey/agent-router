@@ -26,6 +26,7 @@ import { selectVisibleSessions, DEFAULT_LS_LIMIT } from '../src/ls-pagination.js
 import { resolveSessionId } from '../src/session-id.js';
 import { prettyPrint, type StreamEntryLike } from '../src/pretty-print.js';
 import { selectSessionsToPrune, type SessionDirEntry } from '../src/prune-sessions.js';
+import { formatContinuousRunLine } from '../src/ls-format.js';
 import type { SessionMeta } from '../src/session-files.js';
 
 // ---------------------------------------------------------------------------
@@ -344,6 +345,7 @@ interface ContinuousRunDTOLike {
   stop_reason?: string;
   items_completed: number;
   current_session_id: string | null;
+  phase?: string;
   started_at: number;
   stopped_at?: number;
 }
@@ -356,14 +358,6 @@ function formatAge(createdAt: number): string {
   return `${Math.floor(diffSec / 86400)}d`;
 }
 
-/** Format a Unix-second timestamp as HH:MM local time. */
-function formatTime(unixSeconds: number): string {
-  const d = new Date(unixSeconds * 1000);
-  const h = String(d.getHours()).padStart(2, '0');
-  const m = String(d.getMinutes()).padStart(2, '0');
-  return `${h}:${m}`;
-}
-
 function truncate(s: string, maxLen: number): string {
   if (s.length <= maxLen) return s;
   return s.slice(0, maxLen - 3) + '...';
@@ -374,27 +368,7 @@ function renderContinuousRuns(runs: ContinuousRunDTOLike[]): void {
   if (runs.length === 0) return;
   process.stdout.write('Continuous runs:\n');
   for (const run of runs) {
-    const statusLabel = run.status === 'running' ? 'RUNNING' : 'STOPPED';
-    const itemsLabel = `${run.items_completed} item${run.items_completed === 1 ? '' : 's'} completed`;
-    const sessionLabel = run.current_session_id !== null
-      ? `session ${run.current_session_id.slice(0, 8)}`
-      : '';
-    const timeLabel = run.status === 'running'
-      ? `since ${formatTime(run.started_at)}`
-      : run.stopped_at !== undefined
-        ? `stopped ${formatTime(run.stopped_at)}`
-        : '';
-    const stopReasonLabel = run.stop_reason !== undefined ? `  ${run.stop_reason}` : '';
-
-    const parts = [
-      `  ${run.repo.padEnd(30)}`,
-      statusLabel.padEnd(10),
-      stopReasonLabel.padEnd(24),
-      itemsLabel.padEnd(22),
-      sessionLabel.padEnd(20),
-      timeLabel,
-    ].join(' ').trimEnd();
-    process.stdout.write(parts + '\n');
+    process.stdout.write(formatContinuousRunLine(run) + '\n');
   }
   process.stdout.write('\n');
 }
