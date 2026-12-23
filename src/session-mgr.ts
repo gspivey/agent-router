@@ -319,6 +319,12 @@ export interface SessionManager {
    */
   handleVerifiedMerged(sessionId: string): void;
   resumeSessions(): Promise<{ resumed: number; terminated: number }>;
+  /**
+   * Abort every session whose createSession has not settled (Requirements 8.3,
+   * 8.4): kill its client, end it as `shutdown`, and reject its createSession.
+   * Resolves at once when nothing is starting. Never throws.
+   */
+  abortStartingSessions(): Promise<void>;
   shutdown(): Promise<void>;
 
   // --- Agent process isolation (FR-4) ---
@@ -859,6 +865,59 @@ export function createSessionManager(deps: {
     }
   }
 
+  /**
+   * Abort every starting session (Requirements 8.3, 8.4). Each entry is marked
+   * aborted before its client is killed, so the createSession catch path skips
+   * its writes and this function is the only writer for that session. Each
+   * session then gets session_ended (reason `shutdown`) before its terminal
+   * meta. Never throws.
+   */
+  async function abortStartingSessions(): Promise<void> {
+    const entries = [...startingSessions.entries()];
+    if (entries.length === 0) return;
+    log.info('Aborting starting sessions', { count: entries.length });
+
+    for (const [, entry] of entries) {
+      entry.aborted = true;
+    }
+
+    await Promise.all(
+      entries.map(async ([sessionId, entry]) => {
+        try {
+          await entry.acp.kill();
+        } catch (err: unknown) {
+          log.error('Failed to kill starting session client', {
+            sessionId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }),
+    );
+
+    for (const [sessionId] of entries) {
+      try {
+        sessionFiles.appendStream(sessionId, {
+          ts: new Date().toISOString(),
+          source: 'router',
+          type: 'session_ended',
+          reason: 'shutdown',
+        });
+        sessionFiles.updateMeta(sessionId, {
+          status: 'abandoned',
+          completed_at: Math.floor(Date.now() / 1000),
+          termination_reason: 'shutdown',
+        });
+        markTerminalAndNotifyReaper(sessionId);
+        removeSessionWorktree(sessionId);
+      } catch (err: unknown) {
+        log.error('Failed to end starting session at shutdown', {
+          sessionId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  }
+
   /** Clear all timers for a session. */
   function clearSessionTimers(sessionId: string): void {
     const state = sessionStates.get(sessionId);
@@ -1338,6 +1397,12 @@ export function createSessionManager(deps: {
           boundProject,
           boundProjectRepos,
         };
+
+        // Shutdown may have aborted this start while newSessionWithPrompt was
+        // pending; never register a session that abortStartingSessions ended.
+        if (startingSessions.get(sessionId)?.aborted === true) {
+          throw new Error('session start aborted at shutdown');
+        }
 
         // 6. Insert into registry
         registry.add(handle);
@@ -1837,7 +1902,13 @@ export function createSessionManager(deps: {
       return { resumed, terminated };
     },
 
+    abortStartingSessions,
+
     async shutdown(): Promise<void> {
+      // Abort starting sessions first, before the early return for an empty
+      // registry, so a second signal (forced exit) kills a still-starting client.
+      await abortStartingSessions();
+
       const activeSessions = registry.list();
       log.info('Shutting down session manager', { activeCount: activeSessions.length });
 

@@ -434,6 +434,10 @@ function installShutdownHandlers(state: DaemonState): void {
         // Shut down the continuous runner first so it doesn't spawn new sessions
         // while the session manager is draining.
         if (state.continuousRunner) {
+          // Stop new starts synchronously, then abort sessions still starting so
+          // the runner's in-flight continuation (a pending createSession) settles.
+          state.continuousRunner.beginShutdown();
+          await state.sessionMgr.abortStartingSessions();
           await state.continuousRunner.shutdown();
           state.log.info('Continuous runner shut down');
         }

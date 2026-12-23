@@ -33,16 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 171. Abort starting sessions at shutdown
-
-Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement task 10.1. Depends on item 170 (starting-session counting).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · task 10.1
-- [ ] Complete · PR: —
-
----
-
 ### 172. Detect a turn end and classify notifications
 
 Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -494,6 +484,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 171. Abort starting sessions at shutdown
+
+Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 10.1. Depends on item 170 (starting-session counting).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · task 10.1
+- [x] Complete · PR: #249
+
+---
 
 ### 170. Starting-session counting and failed-start terminal meta
 
