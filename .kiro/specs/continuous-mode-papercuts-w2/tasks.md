@@ -55,14 +55,14 @@ Rules for every task:
     - Tests: `test/tier1/mcp-server.test.ts`: `testReportOutcomeSchemaRequiresBlockedItem`, `testReportOutcomeSchemaItemPattern`, `testReportOutcomeSchemaItemAllowsNull`. `test/tier1/session-outcome.test.ts`: `testPromptInstructsBlockedReport`, which reads `prompts/agent-router.md` and checks that the `### When you cannot finish the item` subsection names `blocked.item` and that each of the four §8 stop bullets names `report_outcome`.
     - Depends on: 3.1
     - _Requirements: 1.5, 1.10_
-- [ ] 4. Blocked surfaces (pull request 4)
-  - [ ] 4.1 Add the `Reason` column to `agent-router ls` (C4)
+- [x] 4. Blocked surfaces (pull request 4)
+  - [x] 4.1 Add the `Reason` column to `agent-router ls` (C4)
     - Add and export `sessionReason(meta)` to `src/ls-pagination.ts` returning `meta.blocked?.reason_code ?? meta.termination_reason ?? '-'`, with the parameter type of design C4 (`Pick<BlockedMeta, 'reason_code'>`). In `bin/agent-router.ts` add `termination_reason?: string` and `blocked?: Pick<BlockedMeta, 'reason_code'>` to `SessionMetaLike` (type import of `BlockedMeta` from `../src/session-files.js`), add a `reason` argument (padded to 16) to `padRow` before `prompt`, add the `Reason` header, and pass `sessionReason(meta)` for each session in the `cmdLs` row loop.
     - Tests: `test/tier1/ls-pagination.test.ts`: `testSessionReasonPrefersBlockedReasonCode`, `testSessionReasonFallsBackToTerminationReason`, `testSessionReasonDash`.
     - New names: `sessionReason`
     - Depends on: 1.1
     - _Requirements: 1.8_
-  - [ ] 4.2 Pin the blocked notification and the runner stop (C4)
+  - [x] 4.2 Pin the blocked notification and the runner stop (C4)
     - No production change is expected: `onSessionEnd` in `src/index.ts` already filters by `notifyOnSessionEnd.events`, and `notifySessionEnded` already stops the run with `item_failed` for any non-merged, non-retryable reason. Add the two regression-guard tests; if either fails, fix the cause in `src/notify.ts` or `src/continuous-runner.ts`; `src/config.ts:507-514` accepts any non-empty string in `notifyOnSessionEnd.events`, so there is no fixed event list to extend.
     - Tests: `test/tier1/notify.test.ts`: `testShouldNotifyBlockedWhenListed` (regression guard). `test/tier1/continuous-runner.test.ts`: `testBlockedEndStopsRunWithItemFailed` (regression guard).
     - Depends on: 1.1

@@ -22,12 +22,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import * as readline from 'node:readline';
-import { selectVisibleSessions, DEFAULT_LS_LIMIT } from '../src/ls-pagination.js';
+import { selectVisibleSessions, sessionReason, DEFAULT_LS_LIMIT } from '../src/ls-pagination.js';
 import { resolveSessionId } from '../src/session-id.js';
 import { prettyPrint, type StreamEntryLike } from '../src/pretty-print.js';
 import { selectSessionsToPrune, type SessionDirEntry } from '../src/prune-sessions.js';
 import { formatContinuousRunLine } from '../src/ls-format.js';
-import type { SessionMeta } from '../src/session-files.js';
+import type { BlockedMeta, SessionMeta } from '../src/session-files.js';
 
 // ---------------------------------------------------------------------------
 // ANSI color helpers
@@ -339,6 +339,8 @@ interface SessionMetaLike {
   created_at: number;
   prs: Array<{ repo: string; pr_number: number; merged_at?: number }>;
   original_prompt: string;
+  termination_reason?: string;
+  blocked?: Pick<BlockedMeta, 'reason_code'>;
 }
 
 /** DTO for continuous run entries returned by list_sessions. */
@@ -430,7 +432,7 @@ async function cmdLs(args: string[]): Promise<void> {
 
   // Table header
   const idWidth = full ? 36 : 10;
-  const header = padRow('ID', 'Status', 'Age', 'PRs', 'Prompt', idWidth);
+  const header = padRow('ID', 'Status', 'Age', 'PRs', 'Reason', 'Prompt', idWidth);
   process.stdout.write(header + '\n');
   process.stdout.write('-'.repeat(header.length) + '\n');
 
@@ -444,7 +446,7 @@ async function cmdLs(args: string[]): Promise<void> {
       ? s.prs.map((p) => `${p.repo}#${p.pr_number}`).join(', ')
       : '-';
     const prompt = truncate(s.original_prompt.replace(/\n/g, ' '), 40);
-    process.stdout.write(padRow(id, status, age, prs, prompt, idWidth) + '\n');
+    process.stdout.write(padRow(id, status, age, prs, sessionReason(s), prompt, idWidth) + '\n');
   }
 
   const hidden = sessions.length - visible.length;
@@ -453,9 +455,9 @@ async function cmdLs(args: string[]): Promise<void> {
   }
 }
 
-function padRow(id: string, status: string, age: string, prs: string, prompt: string, idWidth?: number): string {
+function padRow(id: string, status: string, age: string, prs: string, reason: string, prompt: string, idWidth?: number): string {
   const w = idWidth ?? 10;
-  return `${id.padEnd(w)} ${status.padEnd(12)} ${age.padEnd(6)} ${prs.padEnd(20)} ${prompt}`;
+  return `${id.padEnd(w)} ${status.padEnd(12)} ${age.padEnd(6)} ${prs.padEnd(20)} ${reason.padEnd(16)} ${prompt}`;
 }
 
 // ---------------------------------------------------------------------------

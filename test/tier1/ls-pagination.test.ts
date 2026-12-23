@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import * as fc from 'fast-check';
-import { selectVisibleSessions, DEFAULT_LS_LIMIT } from '../../src/ls-pagination.js';
+import { selectVisibleSessions, sessionReason, DEFAULT_LS_LIMIT } from '../../src/ls-pagination.js';
 import type { LsSession, SelectOptions } from '../../src/ls-pagination.js';
 
 function makeSession(status: string, id?: string): LsSession & { session_id: string } {
@@ -142,5 +142,20 @@ describe('selectVisibleSessions', () => {
         { numRuns: 200 },
       );
     });
+  });
+});
+
+describe('sessionReason', () => {
+  it('prefers the blocked reason_code over termination_reason', () => {
+    expect(sessionReason({ blocked: { reason_code: 'toolchain' }, termination_reason: 'blocked' })).toBe('toolchain');
+  });
+
+  it('falls back to termination_reason when there is no reason_code', () => {
+    expect(sessionReason({ blocked: {}, termination_reason: 'blocked' })).toBe('blocked');
+    expect(sessionReason({ termination_reason: 'merged' })).toBe('merged');
+  });
+
+  it('returns a dash when the session has neither field', () => {
+    expect(sessionReason({})).toBe('-');
   });
 });

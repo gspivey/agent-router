@@ -5,6 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import { shouldNotify, buildPayload } from '../../src/notify.js';
 import type { SessionMeta } from '../../src/session-files.js';
+import { BLOCKED_STATUS } from '../../src/session-files.js';
 
 describe('shouldNotify', () => {
   it('returns false when config is undefined', () => {
@@ -24,6 +25,12 @@ describe('shouldNotify', () => {
   it('returns false when terminationReason is not in events list', () => {
     const cfg = { url: 'http://x', events: ['completed'] };
     expect(shouldNotify(cfg, 'timeout_inactivity')).toBe(false);
+  });
+
+  it('testShouldNotifyBlockedWhenListed: sends for a blocked end when events lists blocked', () => {
+    const cfg = { url: 'http://x', events: ['completed', BLOCKED_STATUS] };
+    expect(shouldNotify(cfg, BLOCKED_STATUS)).toBe(true);
+    expect(shouldNotify({ url: 'http://x', events: ['completed'] }, BLOCKED_STATUS)).toBe(false);
   });
 });
 
