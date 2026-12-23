@@ -180,7 +180,7 @@ interface Setup {
 async function startSession(
   turnEndCloseMinutes?: number,
   inactivityMinutes = 5,
-  options: { endTurnDuringStart?: boolean } = {},
+  options: { endTurnDuringStart?: boolean; gracePeriodSeconds?: number } = {},
 ): Promise<Setup> {
   const fake = fakeAcp(options);
   const mgr = createSessionManager({
@@ -191,7 +191,7 @@ async function startSession(
     sessionTimeout: {
       inactivityMinutes,
       maxLifetimeMinutes: 120,
-      gracePeriodAfterMergeSeconds: 60,
+      gracePeriodAfterMergeSeconds: options.gracePeriodSeconds ?? 60,
       ...(turnEndCloseMinutes !== undefined ? { turnEndCloseMinutes } : {}),
     },
   });
@@ -416,5 +416,115 @@ describe('prompts cancel the close timer (papercuts W1 task 2.2, Requirements 1.
     await vi.advanceTimersByTimeAsync(4 * 60_000 + 1);
     expect(mgr.getActiveSession(handle.sessionId)).not.toBeNull();
     fake.releaseHeld();
+  });
+});
+
+describe('the close timer suspends inactivity and is cleared on every end path (papercuts W1 task 3.1, Requirements 1.7, 1.11, 1.15)', () => {
+  it('testCloseTimerSuspendsInactivityTimer', async () => {
+    const { mgr, fake, handle } = await startSession(6, 5);
+    fake.push(chunk('Task complete'));
+    await settle();
+    fake.endTurn('end_turn');
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+
+    expect(mgr.getActiveSession(handle.sessionId)).not.toBeNull();
+  });
+
+  it('testArmingCloseTimerClearsPendingInactivityTimer', async () => {
+    const { mgr, fake, handle } = await startSession(6, 5);
+    // The notification at t=0 starts a 5-minute inactivity timer.
+    fake.push(chunk('Task complete'));
+    await settle();
+    await vi.advanceTimersByTimeAsync(60_000);
+    // The turn ends at t=1 minute: arming clears that inactivity timer.
+    fake.endTurn('end_turn');
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+
+    expect(mgr.getActiveSession(handle.sessionId)).not.toBeNull();
+  });
+
+  it('testUsageUpdateDoesNotRestartInactivityWhileSuspended', async () => {
+    const { fake } = await startSession(6, 5);
+    fake.push(chunk('Task complete'));
+    await settle();
+    fake.endTurn('end_turn');
+    await settle();
+    const fiveMinBefore = armedHandles(5 * 60_000).length;
+
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    fake.push(usageUpdate);
+    await settle();
+
+    expect(armedHandles(5 * 60_000).length).toBe(fiveMinBefore);
+  });
+
+  it('testKillWithArmedCloseTimerClearsIt', async () => {
+    const { mgr, fake, handle } = await startSession(6);
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+    const armed = lastArmed(SIX_MIN_MS);
+
+    await mgr.terminateSession(handle.sessionId, 'killed_by_operator');
+
+    expect(clearSpy).toHaveBeenCalledWith(armed);
+  });
+
+  it('testShutdownClearsCloseTimer', async () => {
+    const { mgr, fake } = await startSession(6);
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+    const armed = lastArmed(SIX_MIN_MS);
+
+    await mgr.shutdown();
+
+    expect(clearSpy).toHaveBeenCalledWith(armed);
+  });
+
+  it('testCompleteSessionClearsCloseTimer', async () => {
+    const { mgr, fake, handle } = await startSession(6);
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+    const armed = lastArmed(SIX_MIN_MS);
+
+    await mgr.completeSession(handle.sessionId, 'merged');
+
+    expect(clearSpy).toHaveBeenCalledWith(armed);
+  });
+
+  it('testCloseTimerNotArmedWhileCompleting', async () => {
+    const { mgr, fake, handle } = await startSession(6);
+    await mgr.completeSession(handle.sessionId, 'merged');
+    const before = armedHandles(SIX_MIN_MS).length;
+
+    fake.push(chunk('Task complete'));
+    await settle();
+    fake.endTurn('end_turn');
+    await settle();
+
+    expect(armedHandles(SIX_MIN_MS).length).toBe(before);
+  });
+
+  it('testNoCloseTimerArmedDuringGracePeriod', async () => {
+    // The grace period (10 minutes) is longer than turnEndCloseMinutes (6).
+    const { mgr, fake, handle } = await startSession(6, 5, { gracePeriodSeconds: 600 });
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+    await mgr.completeSession(handle.sessionId, 'merged');
+    const before = armedHandles(SIX_MIN_MS).length;
+
+    fake.push(chunk('Wrapping up'));
+    await settle();
+    fake.endTurn('end_turn');
+    await settle();
+
+    expect(armedHandles(SIX_MIN_MS).length).toBe(before);
   });
 });

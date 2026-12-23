@@ -1021,6 +1021,11 @@ export function createSessionManager(deps: {
       clearTimeout(state.inactivityTimer);
       state.inactivityTimer = undefined;
     }
+    if (state.turnEndCloseTimer !== undefined) {
+      clearTimeout(state.turnEndCloseTimer);
+      state.turnEndCloseTimer = undefined;
+      if (state.turnEndClose !== undefined) state.turnEndClose.isActive = false;
+    }
     if (state.lifetimeTimer !== undefined) {
       clearTimeout(state.lifetimeTimer);
       state.lifetimeTimer = undefined;
@@ -1034,6 +1039,10 @@ export function createSessionManager(deps: {
   /** Reset the inactivity timer for a session (called on every notification). */
   function resetInactivityTimer(sessionId: string, acp: ACPClient): void {
     const state = getOrCreateState(sessionId);
+
+    // Suspended while a turn-end close timer is armed (design C1, timer precedence):
+    // a usage or quota update must not re-create the timer and end the session first.
+    if (state.turnEndCloseTimer !== undefined) return;
 
     if (state.inactivityTimer !== undefined) {
       clearTimeout(state.inactivityTimer);
@@ -1169,7 +1178,7 @@ export function createSessionManager(deps: {
    * until the firing task (5.1) closes the session from it.
    */
   function resetTurnEndCloseTimer(sessionId: string, finalMessage: string): void {
-    cancelTurnEndCloseTimer(sessionId);
+    disarmTurnEndCloseTimer(sessionId);
     const state = getOrCreateState(sessionId);
     const close = turnEndCloseOf(sessionId);
     const now = Date.now();
@@ -1181,6 +1190,15 @@ export function createSessionManager(deps: {
     close.isActive = true;
     close.scheduledFiresAt = now + minutes * 60_000;
 
+    // Suspend the inactivity timer (design C1, timer precedence). The notification that
+    // precedes the turn end has already started a 5-minute inactivity timer, which would
+    // fire before a 6-minute close timer; arming clears it, and resetInactivityTimer then
+    // does nothing until the close timer is cancelled or fires.
+    if (state.inactivityTimer !== undefined) {
+      clearTimeout(state.inactivityTimer);
+      state.inactivityTimer = undefined;
+    }
+
     state.turnEndCloseTimer = setTimeout(() => {
       state.turnEndCloseTimer = undefined;
       close.isActive = false;
@@ -1189,28 +1207,52 @@ export function createSessionManager(deps: {
     }, minutes * 60_000);
   }
 
-  /** Cancel the armed close timer, if any. The accumulated final message is kept. */
-  function cancelTurnEndCloseTimer(sessionId: string): void {
+  /**
+   * Clear the armed close timer handle without resuming the inactivity timer. Returns whether
+   * a timer was armed. The accumulated final message is kept.
+   */
+  function disarmTurnEndCloseTimer(sessionId: string): boolean {
     const state = sessionStates.get(sessionId);
-    if (state === undefined) return;
-    if (state.turnEndCloseTimer !== undefined) {
-      clearTimeout(state.turnEndCloseTimer);
-      state.turnEndCloseTimer = undefined;
-    }
+    if (state === undefined) return false;
     if (state.turnEndClose !== undefined) state.turnEndClose.isActive = false;
+    if (state.turnEndCloseTimer === undefined) return false;
+    clearTimeout(state.turnEndCloseTimer);
+    state.turnEndCloseTimer = undefined;
+    return true;
   }
 
   /**
-   * Arm the close timer unless the session is neither registered nor still starting, or its
-   * turn queue holds a prompt (requirement 1.17: a hung turn with a prompt queued behind it is
-   * never closed). A turn end can arrive before createSession registers the session, when the
-   * first prompt's response shares a read with session/new; the starting entry covers that gap.
+   * The client of a registered or still-starting session, used to restart its inactivity
+   * timer. Undefined when the session is gone.
+   */
+  function acpOf(sessionId: string): ACPClient | undefined {
+    return registry.get(sessionId)?.acp ?? startingSessions.get(sessionId)?.acp;
+  }
+
+  /**
+   * Cancel the armed close timer, if any, and resume the suspended inactivity timer
+   * (design C1: resumed when the close timer is cancelled). The accumulated final message is kept.
+   */
+  function cancelTurnEndCloseTimer(sessionId: string): void {
+    if (!disarmTurnEndCloseTimer(sessionId)) return;
+    const acp = acpOf(sessionId);
+    if (acp !== undefined) resetInactivityTimer(sessionId, acp);
+  }
+
+  /**
+   * Arm the close timer unless the session is neither registered nor still starting, is
+   * completing (completionFlag set or a grace period running), or its turn queue holds a
+   * prompt (requirement 1.17: a hung turn with a prompt queued behind it is never closed).
+   * A turn end can arrive before createSession registers the session, when the first
+   * prompt's response shares a read with session/new; the starting entry covers that gap.
    */
   function armTurnEndCloseIfIdle(sessionId: string, finalMessage: string): void {
     const handle = registry.get(sessionId);
     const starting = startingSessions.get(sessionId);
     if (handle === undefined && starting === undefined) return;
     if (starting?.aborted === true) return;
+    const state = sessionStates.get(sessionId);
+    if (state?.completionFlag === true || state?.graceTimer !== undefined) return;
     if ((handle?.turnQueue.pending() ?? 0) > 0) return;
     resetTurnEndCloseTimer(sessionId, finalMessage);
   }
@@ -1849,6 +1891,10 @@ export function createSessionManager(deps: {
         clearTimeout(state.inactivityTimer);
         state.inactivityTimer = undefined;
       }
+      // The close timer must not outlive completion: agent messages during the grace period
+      // would otherwise re-arm it and call completeSession a second time. Cleared without
+      // resuming the inactivity timer, which the grace timer replaces.
+      disarmTurnEndCloseTimer(sessionId);
 
       log.info('Session auto-completed, starting grace period', {
         sessionId,
@@ -2131,6 +2177,7 @@ export function createSessionManager(deps: {
       // Clear all timers
       for (const [, state] of sessionStates) {
         if (state.inactivityTimer !== undefined) clearTimeout(state.inactivityTimer);
+        if (state.turnEndCloseTimer !== undefined) clearTimeout(state.turnEndCloseTimer);
         if (state.lifetimeTimer !== undefined) clearTimeout(state.lifetimeTimer);
         if (state.graceTimer !== undefined) clearTimeout(state.graceTimer);
       }
