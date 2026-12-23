@@ -33,16 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 170. Starting-session counting and failed-start terminal meta
-
-Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement task 9.1. Depends on items 165 (client termination) and 167 (adapter metadata).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · task 9.1
-- [ ] Complete · PR: —
-
----
-
 ### 171. Abort starting sessions at shutdown
 
 Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -504,6 +494,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 170. Starting-session counting and failed-start terminal meta
+
+Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 9.1. Depends on items 165 (client termination) and 167 (adapter metadata).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · task 9.1
+- [x] Complete · PR: #248
+
+---
 
 ### 169. Pacing hold for continuous runs and `held_pacing` in `ls`
 
