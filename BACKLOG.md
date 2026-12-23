@@ -3645,3 +3645,56 @@ Depends on 151, 155, 157, 158, 159.
   - Test `agent-router ls` prints `held_pacing` when the run is in that phase.
 
 **Acceptance.** ROADMAP item 160 is ticked. `npm run typecheck` and `npm test` pass.
+
+---
+
+### P2.77 — Web-auth email check matches what the middleware sees (flaky `invalidEmail` property)
+
+**Why this exists.** CI run 51244865572 (PR #236, a docs-only change) failed once on
+`test/tier1/web-server/web-auth.test.ts` › "Property 3: Proof-Before-Trust (Proxy Auth)" ›
+"rejects with invalid_identity when proof valid but email malformed" (`expected 200 to be 401`).
+A failed Tier 1 test fails a Haiku build, so a random red like this costs a session.
+
+The failure is not an auth bypass. The `invalidEmail` arbitrary's long branch
+(`fc.stringOf(fc.char(), { minLength: 255, maxLength: 300 })`) can produce a string of
+printable ASCII with leading and trailing spaces. The HTTP `Headers` API trims those spaces, so
+the middleware sees a shorter value: in the failing run the raw value was 255 characters
+(133 spaces, `!@`, 118 spaces, `! `), the header value was 121 characters, and
+`isValidEmail` accepted it (one `@`, non-empty local part and domain, at most 254 characters).
+The test sent the correct proxy proof, so the 200 is the proxy path working. The same value
+without the proof, or with a wrong proof, returns 401. The failure reproduced
+deterministically on `development` from the fast-check seed `-989240509` and from the
+counterexample as a fixed input. Evidence: `tasks/T-004-round3/web-auth-counterexample.txt` in
+the AgentRouter member workspace (seed, path, decoded value and replay output).
+
+**What changes.**
+
+- `src/web-auth.ts` `isValidEmail(value)`: trim the value first, then validate the trimmed
+  value; reject any value that contains whitespace (`/\s/`) after the trim; keep the existing
+  rules (1 to 254 characters, exactly one `@`, non-empty local part and domain) on the trimmed
+  value. The middleware keeps calling `isValidEmail(identity)` and uses the same trimmed value
+  as the actor, so the check matches what the middleware sees.
+- `test/tier1/web-server/web-auth.test.ts`: change the `invalidEmail` arbitrary so no branch can
+  yield a value that is valid after trimming: the long branch uses characters without
+  whitespace, or a filter that keeps only strings whose trimmed form is still longer than 254
+  characters (`.filter((s) => s.trim().length > 254)`); the other branches already contain no
+  whitespace.
+- Add the counterexample as a fixed regression case (not a random one).
+
+**Mini spec.**
+
+- Tier 1 only; no Tier 2 change.
+- `isValidEmail`: returns `false` for a value with whitespace inside (`'a b@c.com'`,
+  `'a@b c.com'`, a tab or newline inside); returns the result for the trimmed value when the
+  only whitespace is at the ends (`'  a@b.com  '` is accepted as `a@b.com`); returns `false`
+  for the empty string and for an all-whitespace string; the 254-character limit applies to
+  the trimmed value.
+- Regression case (fixed input, not random): the token `'0'.repeat(64)` and the email
+  `' '.repeat(133) + '!@' + ' '.repeat(118) + '! '` (255 characters), sent with the
+  correct proxy proof, get 401 `invalid_identity`: after the header trim the value is
+  `!@` + 118 spaces + `!`, which has whitespace inside, so `isValidEmail` rejects it. The
+  same email without the proof, or with a wrong proof, also gets 401.
+- Property: for any `invalidEmail`, `isValidEmail` is `false`, and the proxy path with a valid
+  proof returns 401 `invalid_identity`; both pass 100 runs.
+
+**Acceptance.** ROADMAP item 204 is ticked. `npm run typecheck` and `npm test` pass.

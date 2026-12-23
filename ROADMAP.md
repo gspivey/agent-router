@@ -168,6 +168,15 @@ running continuous run does not spawn the next item.
 
 ---
 
+### 204. Web-auth email check matches what the middleware sees
+
+Read `BACKLOG.md § P2.77` in full, then implement it. It has no dependency on other open items.
+
+- Spec: `BACKLOG.md § P2.77`
+- [ ] Complete · PR: —
+
+---
+
 ### 163. Opencode launch builder
 
 Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
