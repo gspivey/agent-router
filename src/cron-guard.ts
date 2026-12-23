@@ -33,6 +33,7 @@ export function canCronRefire(recentTerminal: readonly SessionMeta[]): boolean {
   switch (last.status) {
     case 'completed':
     case 'abandoned':
+    case 'blocked':
       return true;
     case 'failed':
       return last.termination_reason !== undefined && RECOVERABLE_TIMEOUTS.has(last.termination_reason);

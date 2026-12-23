@@ -14,13 +14,13 @@ Rules for every task:
 
 ## Tasks
 
-- [ ] 1. Blocked status, meta and guards (pull request 1)
-  - [ ] 1.1 Add the `blocked` status, the `blocked` meta object and the cron guard case (C1)
+- [x] 1. Blocked status, meta and guards (pull request 1)
+  - [x] 1.1 Add the `blocked` status, the `blocked` meta object and the cron guard case (C1)
     - In `src/session-files.ts` add `'blocked'` to `SessionMeta['status']` (line 17) and to `termination_reason` (lines 20-32), add `blocked?: BlockedMeta` to `SessionMeta`, add `'blocked'` to `VALID_STATUSES` and `TERMINAL_STATUSES` (lines 90-91), and export `BLOCKED_STATUS` (`'blocked'`), `BLOCKED_OPTIONS_MAX_COUNT` (10), `BLOCKED_OPTION_MAX_LENGTH` (200), and `BlockedMeta` (a type only) as in design C1 (import the `BlockedNeeds` type from `src/task-types.ts`). In `src/cron-guard.ts` add `case 'blocked':` beside `'completed'` and `'abandoned'` in the switch of `canCronRefire` (lines 33-41).
     - Tests: `test/tier1/session-files.test.ts`: `testUpdateMetaAcceptsBlockedStatus`. `test/tier1/cron-refire-guard.test.ts`: `testCanCronRefireBlockedIsClean`.
     - New names: `BlockedMeta`, `BLOCKED_STATUS`, `BLOCKED_OPTIONS_MAX_COUNT`, `BLOCKED_OPTION_MAX_LENGTH`
     - _Requirements: 1.6, 1.7_
-  - [ ] 1.2 Add `parseBlockedReport` and its constants (C1)
+  - [x] 1.2 Add `parseBlockedReport` and its constants (C1)
     - In `src/session-files.ts` export `parseBlockedReport(blocked: unknown): BlockedMeta | null` as in design C1, plus `BLOCKED_NEEDS_VALUES` (declared `as const satisfies readonly BlockedNeeds[]`) and `ITEM_ID_PATTERN` (`/^\d+[a-z]?$/`). `parseBlockedReport` reads a numeric `item` as its decimal string and reads a JSON `null` `item` as absent (like a missing or empty `item`) and returns `null` for an `item` that is present but is not a string, number or `null`, or fails `ITEM_ID_PATTERN`.
     - **Property 1: Blocked report parsing** - For any `blocked` object whose `item` is absent, `null` or a string matching `ITEM_ID_PATTERN`, whose `question` and `reason_code` are absent or non-empty strings, whose `needs` is absent or in `BLOCKED_NEEDS_VALUES` and whose `options` are absent or an array of strings, `parseBlockedReport` returns an object that keeps the given `item`, `question`, `reason_code` and `needs`, keeps the non-empty options in order up to `BLOCKED_OPTIONS_MAX_COUNT` entries cut to `BLOCKED_OPTION_MAX_LENGTH` characters, and has no `released_at`; for any object whose `options` contains a non-string, whose `needs` is present and not in `BLOCKED_NEEDS_VALUES`, or whose `item` is a non-empty string that does not match `ITEM_ID_PATTERN`, it returns `null`. (An empty-string `item`, `question` or `reason_code` is left out and is outside the generators of the first clause.)
     - **Validates: Requirements 1.2, 1.3, 1.12**

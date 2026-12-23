@@ -35,16 +35,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ---
 
-### 187. Blocked status, meta and guards
-
-Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement tasks 1.1, 1.2. Depends on items 151a and 151b (merged): this builds on their `getConfig`, `startRun` and retry paths. Wave 1 (items 172 to 186) is already queued before it.
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 1.1, 1.2
-- [ ] Complete · PR: —
-
----
-
 ### 188. Block operation
 
 Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -336,6 +326,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 187. Blocked status, meta and guards
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 1.1, 1.2. Depends on items 151a and 151b (merged): this builds on their `getConfig`, `startRun` and retry paths. Wave 1 (items 172 to 186) is already queued before it.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 1.1, 1.2
+- [x] Complete · PR: #266
+
+---
 
 ### 186. Update CI check wording in `src/prompt.ts`
 

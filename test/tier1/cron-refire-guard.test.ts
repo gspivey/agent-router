@@ -77,3 +77,17 @@ describe('isRepeatedFailure', () => {
     expect(isRepeatedFailure(recent)).toBe(false);
   });
 });
+
+describe('canCronRefire with a blocked newest session (ROADMAP 187, task 1.1)', () => {
+  it('testCanCronRefireBlockedIsClean', () => {
+    // A blocked session is a clean end for the cron guard, like completed or abandoned.
+    expect(canCronRefire([makeMeta({ status: 'blocked', termination_reason: 'blocked' })])).toBe(true);
+    // Blocked after a failure is still clean: the newest session decides, not the history.
+    expect(
+      canCronRefire([
+        makeMeta({ status: 'blocked', termination_reason: 'blocked' }),
+        failed('failed'),
+      ])
+    ).toBe(true);
+  });
+});
