@@ -350,3 +350,73 @@ describe('createGitHubClient', () => {
     });
   });
 });
+
+describe('CI probes', () => {
+  it('testProbeCheckRunsReturnsRuns: a 200 check-runs body maps to runs with status 200', async () => {
+    const { fetchImpl, calls } = makeStubFetch(() => ({
+      status: 200,
+      body: JSON.stringify({
+        check_runs: [{ id: 7, name: 'ci', status: 'completed', conclusion: 'success' }],
+      }),
+    }));
+    const client = createGitHubClient({ baseUrl: 'http://stub', fetchImpl });
+    const result = await client.probeCheckRuns('o', 'r', 'abc123');
+    expect(result).toEqual({
+      status: 200,
+      data: [{ id: 7, name: 'ci', status: 'completed', conclusion: 'success' }],
+    });
+    expect(calls[0]!.url).toBe('http://stub/repos/o/r/commits/abc123/check-runs');
+  });
+
+  it('testProbeCheckRunsReturnsStatusOnForbidden: a 403 resolves with the status and null data', async () => {
+    const { fetchImpl } = makeStubFetch(() => ({ status: 403, body: '{"message":"forbidden"}' }));
+    const client = createGitHubClient({ baseUrl: 'http://stub', fetchImpl });
+    await expect(client.probeCheckRuns('o', 'r', 'abc')).resolves.toEqual({ status: 403, data: null });
+  });
+
+  it('testProbeActionsRunsMapsStatuses: waiting, pending and requested become queued', async () => {
+    const runs = [
+      { id: 1, name: 'a', status: 'waiting', conclusion: null },
+      { id: 2, name: 'b', status: 'pending', conclusion: null },
+      { id: 3, name: 'c', status: 'requested', conclusion: null },
+      { id: 4, name: 'd', status: 'in_progress', conclusion: null },
+      { id: 5, name: 'e', status: 'completed', conclusion: 'failure' },
+    ];
+    const { fetchImpl, calls } = makeStubFetch(() => ({
+      status: 200,
+      body: JSON.stringify({ total_count: runs.length, workflow_runs: runs }),
+    }));
+    const client = createGitHubClient({ baseUrl: 'http://stub', fetchImpl });
+    const result = await client.probeActionsRuns('o', 'r', 'abc');
+    expect(result.status).toBe(200);
+    expect(result.data?.map((r) => r.status)).toEqual(['queued', 'queued', 'queued', 'in_progress', 'completed']);
+    expect(result.data?.[4]).toEqual({ id: 5, name: 'e', status: 'completed', conclusion: 'failure' });
+    expect(calls[0]!.url).toBe('http://stub/repos/o/r/actions/runs?head_sha=abc');
+  });
+
+  it('testProbeCombinedStatusReturnsStatuses: a 200 status body maps context and state', async () => {
+    const { fetchImpl, calls } = makeStubFetch(() => ({
+      status: 200,
+      body: JSON.stringify({
+        state: 'success',
+        statuses: [{ context: 'ci/build', state: 'success', description: 'ok' }],
+      }),
+    }));
+    const client = createGitHubClient({ baseUrl: 'http://stub', fetchImpl });
+    const result = await client.probeCombinedStatus('o', 'r', 'abc');
+    expect(result).toEqual({ status: 200, data: { statuses: [{ context: 'ci/build', state: 'success' }] } });
+    expect(calls[0]!.url).toBe('http://stub/repos/o/r/commits/abc/status');
+  });
+
+  it('testProbeReturnsZeroStatusOnTimeout: an aborted request resolves with status 0 and null data', async () => {
+    const fetchImpl = (async () => {
+      const err = new Error('aborted');
+      err.name = 'AbortError';
+      throw err;
+    }) as unknown as typeof fetch;
+    const client = createGitHubClient({ baseUrl: 'http://stub', fetchImpl, requestTimeoutMs: 1 });
+    await expect(client.probeCheckRuns('o', 'r', 'abc')).resolves.toEqual({ status: 0, data: null });
+    await expect(client.probeActionsRuns('o', 'r', 'abc')).resolves.toEqual({ status: 0, data: null });
+    await expect(client.probeCombinedStatus('o', 'r', 'abc')).resolves.toEqual({ status: 0, data: null });
+  });
+});

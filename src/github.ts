@@ -40,6 +40,27 @@ export interface CheckRunSummary {
   conclusion: string | null;
 }
 
+/** Result of a CI probe: the HTTP status (0 on timeout) and the mapped body, or null when it failed. */
+export interface ProbeResult<T> {
+  /** HTTP status; 0 when the request timed out. */
+  status: number;
+  data: T | null;
+}
+
+export interface CombinedStatusSummary {
+  statuses: Array<{ context: string; state: string }>;
+}
+
+/**
+ * Status-tolerant CI reads used by the check watchdog. Kept off `GitHubClient`
+ * so existing test doubles of `GitHubClient` keep compiling.
+ */
+export interface CiProbeClient {
+  probeCheckRuns(owner: string, repo: string, ref: string): Promise<ProbeResult<CheckRunSummary[]>>;
+  probeActionsRuns(owner: string, repo: string, ref: string): Promise<ProbeResult<CheckRunSummary[]>>;
+  probeCombinedStatus(owner: string, repo: string, ref: string): Promise<ProbeResult<CombinedStatusSummary>>;
+}
+
 export interface GitHubClient {
   getPullState(owner: string, repo: string, prNumber: number): Promise<PullState>;
   mergePullRequest(
@@ -159,7 +180,22 @@ export function resolveSessionTokenEnv(
   }
 }
 
-export function createGitHubClient(opts: GitHubClientOptions = {}): GitHubClient {
+/**
+ * Map a check-run or workflow-run body entry to a CheckRunSummary. Actions run
+ * statuses `waiting`, `pending` and `requested` (and any unknown value) become `queued`.
+ */
+function toCheckRunSummary(cr: Record<string, unknown>): CheckRunSummary {
+  const raw = cr['status'];
+  const status: CheckRunSummary['status'] = raw === 'in_progress' || raw === 'completed' ? raw : 'queued';
+  return {
+    id: typeof cr['id'] === 'number' ? cr['id'] : 0,
+    name: typeof cr['name'] === 'string' ? cr['name'] : '',
+    status,
+    conclusion: typeof cr['conclusion'] === 'string' ? cr['conclusion'] : null,
+  };
+}
+
+export function createGitHubClient(opts: GitHubClientOptions = {}): GitHubClient & CiProbeClient {
   const baseUrl = (opts.baseUrl ?? 'https://api.github.com').replace(/\/$/, '');
   const fetchImpl = opts.fetchImpl ?? fetch;
   const requestTimeoutMs = opts.requestTimeoutMs ?? 5000;
@@ -220,7 +256,22 @@ export function createGitHubClient(opts: GitHubClientOptions = {}): GitHubClient
     }
   }
 
-  const client: GitHubClient = {
+  /** GET a path and map its body; a GitHub HTTP error (incl. timeout, status 0) becomes a status-only result. */
+  async function probe<T>(
+    path: string,
+    auth: { owner: string; repo: string },
+    map: (data: Record<string, unknown>) => T,
+  ): Promise<ProbeResult<T>> {
+    try {
+      const data = (await request('GET', path, auth)) as Record<string, unknown>;
+      return { status: 200, data: map(data) };
+    } catch (err: unknown) {
+      if (err instanceof GitHubApiError) return { status: err.status, data: null };
+      throw err;
+    }
+  }
+
+  const client: GitHubClient & CiProbeClient = {
     async getPullState(owner, repo, prNumber): Promise<PullState> {
       const data = (await request('GET', `/repos/${owner}/${repo}/pulls/${prNumber}`, { owner, repo })) as Record<string, unknown>;
       const stateRaw = data['state'];
@@ -302,6 +353,34 @@ export function createGitHubClient(opts: GitHubClientOptions = {}): GitHubClient
         status: (cr['status'] as CheckRunSummary['status']) ?? 'queued',
         conclusion: typeof cr['conclusion'] === 'string' ? cr['conclusion'] : null,
       }));
+    },
+
+    async probeCheckRuns(owner, repo, ref): Promise<ProbeResult<CheckRunSummary[]>> {
+      return probe(`/repos/${owner}/${repo}/commits/${ref}/check-runs`, { owner, repo }, (data) => {
+        const checkRuns = data['check_runs'];
+        return Array.isArray(checkRuns) ? checkRuns.map(toCheckRunSummary) : [];
+      });
+    },
+
+    async probeActionsRuns(owner, repo, ref): Promise<ProbeResult<CheckRunSummary[]>> {
+      return probe(`/repos/${owner}/${repo}/actions/runs?head_sha=${encodeURIComponent(ref)}`, { owner, repo }, (data) => {
+        const runs = data['workflow_runs'];
+        return Array.isArray(runs) ? runs.map(toCheckRunSummary) : [];
+      });
+    },
+
+    async probeCombinedStatus(owner, repo, ref): Promise<ProbeResult<CombinedStatusSummary>> {
+      return probe(`/repos/${owner}/${repo}/commits/${ref}/status`, { owner, repo }, (data) => {
+        const statuses = data['statuses'];
+        return {
+          statuses: Array.isArray(statuses)
+            ? statuses.map((s: Record<string, unknown>) => ({
+                context: typeof s['context'] === 'string' ? s['context'] : '',
+                state: typeof s['state'] === 'string' ? s['state'] : '',
+              }))
+            : [],
+        };
+      });
     },
 
     async getFileContents(owner, name, filePath, ref): Promise<string> {

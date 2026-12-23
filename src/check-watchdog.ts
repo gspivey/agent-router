@@ -1,4 +1,4 @@
-import type { GitHubClient, CheckRunSummary } from './github.js';
+import type { GitHubClient, CheckRunSummary, ProbeResult, CombinedStatusSummary } from './github.js';
 import type { SessionManager } from './session-mgr.js';
 import type { SessionFiles } from './session-files.js';
 import type { Logger } from './log.js';
@@ -23,6 +23,70 @@ export function summarizeConclusion(checkRuns: CheckRunSummary[]): string {
   const failed = checkRuns.filter((cr) => cr.conclusion !== 'success' && cr.conclusion !== 'skipped');
   if (failed.length === 0) return 'success';
   return 'failure';
+}
+
+/** Minimum gap between two degraded/unknown CI-signal log lines for the same repo (and source). */
+export const CI_DEGRADED_LOG_INTERVAL_MS = 3_600_000;
+
+export interface CiSignal {
+  runs: CheckRunSummary[];
+  degraded: boolean;
+  blind: boolean;
+  /** Fallback sources whose status made the signal unknown (empty unless `blind`). */
+  unknownSources: Array<'actions_runs' | 'combined_status'>;
+}
+
+/**
+ * Decide the CI signal for one ref from the check-runs probe and its fallbacks.
+ *
+ * A fallback source *answered* when the actions runs status is 200 or 404 (Actions not
+ * enabled adds no runs), or the combined status is 200. When check-runs is 403 or 404 and
+ * either source did not answer, the signal is unknown: `runs` is empty, `blind` is true and
+ * the failing sources are listed. Nothing is taken from the source that did answer, so one
+ * source alone is never taken as the CI result. `null` means the fallback was not fetched.
+ */
+export function resolveCiSignal(
+  checkRuns: ProbeResult<CheckRunSummary[]>,
+  actions: ProbeResult<CheckRunSummary[]> | null,
+  combined: ProbeResult<CombinedStatusSummary> | null,
+): CiSignal {
+  if (checkRuns.status === 200) {
+    return { runs: checkRuns.data ?? [], degraded: false, blind: false, unknownSources: [] };
+  }
+  if (checkRuns.status !== 403 && checkRuns.status !== 404) {
+    return { runs: [], degraded: false, blind: false, unknownSources: [] };
+  }
+
+  const unknownSources: CiSignal['unknownSources'] = [];
+  const actionsAnswered = actions !== null && (actions.status === 200 || actions.status === 404);
+  const combinedAnswered = combined !== null && combined.status === 200;
+  if (!actionsAnswered) unknownSources.push('actions_runs');
+  if (!combinedAnswered) unknownSources.push('combined_status');
+  if (unknownSources.length > 0) {
+    return { runs: [], degraded: true, blind: true, unknownSources };
+  }
+
+  const runs: CheckRunSummary[] = [];
+  if (actions !== null && actions.status === 200 && actions.data !== null) {
+    runs.push(...actions.data);
+  }
+  if (combined !== null && combined.data !== null) {
+    for (const s of combined.data.statuses) {
+      if (s.state === 'pending') {
+        runs.push({ id: 0, name: s.context, status: 'in_progress', conclusion: null });
+      } else if (s.state === 'success') {
+        runs.push({ id: 0, name: s.context, status: 'completed', conclusion: 'success' });
+      } else {
+        runs.push({ id: 0, name: s.context, status: 'completed', conclusion: 'failure' });
+      }
+    }
+  }
+  return { runs, degraded: true, blind: false, unknownSources: [] };
+}
+
+/** True when a degraded/unknown CI-signal log is due: never logged, or the interval has elapsed. */
+export function shouldLogDegraded(lastLoggedAtMs: number | undefined, nowMs: number): boolean {
+  return lastLoggedAtMs === undefined || nowMs - lastLoggedAtMs >= CI_DEGRADED_LOG_INTERVAL_MS;
 }
 
 // ---------------------------------------------------------------------------
