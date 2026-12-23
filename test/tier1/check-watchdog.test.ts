@@ -1,7 +1,100 @@
 import { describe, it, expect } from 'vitest';
 import * as fc from 'fast-check';
-import { nudgeKey, allTerminal, summarizeConclusion } from '../../src/check-watchdog.js';
-import type { CheckRunSummary } from '../../src/github.js';
+import {
+  nudgeKey,
+  allTerminal,
+  summarizeConclusion,
+  resolveCiSignal,
+  shouldLogDegraded,
+  CI_DEGRADED_LOG_INTERVAL_MS,
+} from '../../src/check-watchdog.js';
+import type { CheckRunSummary, ProbeResult, CombinedStatusSummary } from '../../src/github.js';
+
+const RUN: CheckRunSummary = { id: 1, name: 'ci', status: 'completed', conclusion: 'success' };
+const ok = (data: CheckRunSummary[]): ProbeResult<CheckRunSummary[]> => ({ status: 200, data });
+const fail = (status: number): ProbeResult<CheckRunSummary[]> => ({ status, data: null });
+const okCombined = (states: string[]): ProbeResult<CombinedStatusSummary> => ({
+  status: 200,
+  data: { statuses: states.map((state, i) => ({ context: `ctx${i}`, state })) },
+});
+const failCombined = (status: number): ProbeResult<CombinedStatusSummary> => ({ status, data: null });
+
+describe('resolveCiSignal', () => {
+  it('testResolveCiSignalUsesCheckRunsOn200', () => {
+    const sig = resolveCiSignal(ok([RUN]), null, null);
+    expect(sig).toEqual({ runs: [RUN], degraded: false, blind: false, unknownSources: [] });
+  });
+
+  it('testResolveCiSignalFallsBackOn403', () => {
+    const actionRun: CheckRunSummary = { id: 9, name: 'wf', status: 'in_progress', conclusion: null };
+    const sig = resolveCiSignal(fail(403), ok([actionRun]), okCombined([]));
+    expect(sig).toEqual({ runs: [actionRun], degraded: true, blind: false, unknownSources: [] });
+  });
+
+  it('testResolveCiSignalFallsBackOn404', () => {
+    const sig = resolveCiSignal(fail(404), fail(404), okCombined(['success', 'pending', 'failure']));
+    expect(sig.degraded).toBe(true);
+    expect(sig.blind).toBe(false);
+    expect(sig.runs).toEqual([
+      { id: 0, name: 'ctx0', status: 'completed', conclusion: 'success' },
+      { id: 0, name: 'ctx1', status: 'in_progress', conclusion: null },
+      { id: 0, name: 'ctx2', status: 'completed', conclusion: 'failure' },
+    ]);
+  });
+
+  it('testResolveCiSignalBlindWhenFallbacksFail', () => {
+    const sig = resolveCiSignal(fail(403), fail(500), failCombined(500));
+    expect(sig).toEqual({
+      runs: [],
+      degraded: true,
+      blind: true,
+      unknownSources: ['actions_runs', 'combined_status'],
+    });
+  });
+
+  it('testResolveCiSignalUnknownWhenOneFallbackFails', () => {
+    const allSuccess = okCombined(['success', 'success']);
+    const actionsFailed = resolveCiSignal(fail(403), fail(500), allSuccess);
+    expect(actionsFailed).toEqual({ runs: [], degraded: true, blind: true, unknownSources: ['actions_runs'] });
+
+    const combinedFailed = resolveCiSignal(fail(403), ok([RUN]), failCombined(500));
+    expect(combinedFailed).toEqual({ runs: [], degraded: true, blind: true, unknownSources: ['combined_status'] });
+  });
+
+  it('testResolveCiSignalActions404StillUsesCombinedStatus', () => {
+    const sig = resolveCiSignal(fail(403), fail(404), okCombined(['success']));
+    expect(sig.blind).toBe(false);
+    expect(sig.unknownSources).toEqual([]);
+    expect(sig.runs).toEqual([{ id: 0, name: 'ctx0', status: 'completed', conclusion: 'success' }]);
+  });
+
+  it('testResolveCiSignalUnknownOn500', () => {
+    const sig = resolveCiSignal(fail(500), ok([RUN]), okCombined(['success']));
+    expect(sig).toEqual({ runs: [], degraded: false, blind: false, unknownSources: [] });
+  });
+});
+
+describe('shouldLogDegraded', () => {
+  it('testShouldLogDegradedWindow', () => {
+    expect(shouldLogDegraded(undefined, 0)).toBe(true);
+    expect(shouldLogDegraded(1_000, 1_000 + CI_DEGRADED_LOG_INTERVAL_MS - 1)).toBe(false);
+    expect(shouldLogDegraded(1_000, 1_000 + CI_DEGRADED_LOG_INTERVAL_MS)).toBe(true);
+  });
+
+  it('testPropertyDegradedLogRateLimit: logs exactly when the window has elapsed', () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 0, max: 1e12 }), fc.integer({ min: 0, max: 1e12 }), (last, now) => {
+        const expected = now - last >= CI_DEGRADED_LOG_INTERVAL_MS;
+        return shouldLogDegraded(last, now) === expected;
+      }),
+      { numRuns: 100 },
+    );
+    fc.assert(
+      fc.property(fc.integer({ min: 0, max: 1e12 }), (now) => shouldLogDegraded(undefined, now) === true),
+      { numRuns: 100 },
+    );
+  });
+});
 
 describe('nudgeKey', () => {
   it('returns a stable key for the same inputs', () => {
