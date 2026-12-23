@@ -587,6 +587,136 @@ then implement task 17.1. Depends on item 187 (the `blocked` meta); it follows i
 
 ---
 
+### 205. Disk check and config
+
+Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 1.1. Depends on items 196 (runner item selection) and 197 (one-shot item selection) of wave 2, next to whose item pick the disk gate sits; wave 2 (items 187 to 203) builds first.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 1.1
+- [ ] Complete · PR: —
+
+---
+
+### 206. Disk hold of a continuing run
+
+Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 2.1. Depends on item 205 (`checkDiskSpace` and the config field).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 2.1
+- [ ] Complete · PR: —
+
+---
+
+### 207. Disk hold at `startRun` and its `ls` display
+
+Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 3.1. Depends on item 206 (the `disk_low` hold of a continuing run).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 3.1
+- [ ] Complete · PR: —
+
+---
+
+### 208. Build-output cleanup function
+
+Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 4.1. No code dependency on the earlier items; it follows item 207 in build order.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 4.1
+- [ ] Complete · PR: —
+
+---
+
+### 209. Cleanup at the timeout, grace-expiry and subprocess-exit end paths
+
+Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 5.1. Depends on item 208 (`cleanBuildOutputs`).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 5.1
+- [ ] Complete · PR: —
+
+---
+
+### 210. Cleanup at the terminate, shutdown and failed-resume end paths
+
+Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 6.1. Depends on item 209 (the cleanup wiring at the first end paths).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 6.1
+- [ ] Complete · PR: —
+
+---
+
+### 211. ROADMAP grammar
+
+Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 7.1. Depends on items 194 (item ids in `parseRoadmap`), 196 and 197 (wave 2 item selection), whose module it edits.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 7.1
+- [ ] Complete · PR: —
+
+---
+
+### 212. Cron pause and cron run state
+
+Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 8.1. Depends on item 207 (the run state and phases shown in `cron list`).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 8.1
+- [ ] Complete · PR: —
+
+---
+
+### 213. Parking helpers and timer guards
+
+Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 9.1, 9.2. No code dependency on the earlier items; it follows item 212 in build order.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · tasks 9.1, 9.2
+- [ ] Complete · PR: —
+
+---
+
+### 214. Parking with its wake
+
+Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 10.1. Depends on item 213 (parking helpers and timer guards).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 10.1
+- [ ] Complete · PR: —
+
+---
+
+### 215. The `usage_limit` end when a wake fails
+
+Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 11.1. Depends on items 214 (parking with its wake) and 209 (the cleanup at end paths).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 11.1
+- [ ] Complete · PR: —
+
+---
+
+### 216. The restart re-arm of a parked session
+
+Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 12.1. Depends on item 215 (the `usage_limit` end).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 12.1
+- [ ] Complete · PR: —
+
+---
+
+### 217. Cron guard and `ls` for parked sessions
+
+Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 13.1. Depends on item 213 (the `parked_until` meta field); it follows item 216 in build order.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 13.1
+- [ ] Complete · PR: —
+
+---
+
 ## Completed
 
 ### 162. Opencode event mapper and fake binary
