@@ -1,0 +1,10 @@
+{
+  "name": "resend-probe-arm",
+  "steps": [
+    {
+      "trigger": "session/prompt",
+      "notifications": [],
+      "result": { "stopReason": "end_turn" }
+    }
+  ]
+}

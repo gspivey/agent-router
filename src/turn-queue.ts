@@ -3,7 +3,12 @@ import type { SessionFiles, PromptSource } from './session-files.js';
 import type { Logger } from './log.js';
 
 export interface TurnQueue {
-  enqueue(prompt: string, source: PromptSource, actor?: string): Promise<void>;
+  enqueue(
+    prompt: string,
+    source: PromptSource,
+    actor?: string,
+    onDelivering?: () => void,
+  ): Promise<void>;
   pending(): number;
   /** Returns true when a sendPrompt call is currently in-flight. */
   busy(): boolean;
@@ -27,7 +32,12 @@ export function createTurnQueue(
   const pendingRejects: Array<(err: Error) => void> = [];
 
   return {
-    enqueue(prompt: string, source: PromptSource, actor?: string): Promise<void> {
+    enqueue(
+      prompt: string,
+      source: PromptSource,
+      actor?: string,
+      onDelivering?: () => void,
+    ): Promise<void> {
       if (drained) return Promise.reject(new Error('Session draining'));
       pendingCount++;
       onEnqueue?.(source);
@@ -48,6 +58,9 @@ export function createTurnQueue(
 
           try {
             onDeliver?.(source);
+            // Per-call hook: runs immediately before sendPrompt, so the caller can start
+            // watching this prompt only once it is the in-flight turn (papercuts W1 task 10.1).
+            onDelivering?.();
             inFlight = true;
             await acp.sendPrompt(prompt);
             inFlight = false;

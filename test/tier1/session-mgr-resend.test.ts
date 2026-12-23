@@ -1,0 +1,386 @@
+/**
+ * Tier 1 tests: the resend probe is armed when the queue delivers an injected prompt, cancelled
+ * by a real agent event, and suspends the inactivity timer (papercuts W1 task 10.1, C3;
+ * Requirements 3.1, 3.6, 3.7, 3.9).
+ *
+ * The probe's first-period timer is 5 minutes (PROMPT_RESEND_TIMEOUT_MINUTES). The inactivity
+ * timer is set to 10 minutes here so that the two delays never share a setTimeout value.
+ * Resend (task 12.1) and the second quiet period are covered by later tasks; the first-period
+ * end here only stops the probe and resumes the inactivity timer.
+ */
+import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as os from 'node:os';
+import { createSessionManager, PROMPT_RESEND_TIMEOUT_MINUTES, type SessionManager, type SessionHandle } from '../../src/session-mgr.js';
+import { createSessionFiles, type SessionFiles, type SessionMeta } from '../../src/session-files.js';
+import { initDatabase, type Database } from '../../src/db.js';
+import { createLogger, type Logger } from '../../src/log.js';
+import type { ACPClient, ACPNotification } from '../../src/acp.js';
+
+const PROBE_MS = PROMPT_RESEND_TIMEOUT_MINUTES * 60_000;
+const INACTIVITY_MS = 10 * 60_000;
+const ROUTER_RESUME_PROMPT =
+  'The daemon restarted while you were working. Check `git status` in your worktree and continue the current item.';
+
+let rootDir: string;
+let sf: SessionFiles;
+let db: Database;
+let log: Logger;
+let setSpy: MockInstance<typeof setTimeout>;
+let clearSpy: MockInstance<typeof clearTimeout>;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-mgr-resend-t1-'));
+  sf = createSessionFiles(rootDir);
+  db = initDatabase(path.join(rootDir, 'agent-router.db'));
+  log = createLogger({ level: 'error', output: () => {} });
+  setSpy = vi.spyOn(globalThis, 'setTimeout');
+  clearSpy = vi.spyOn(globalThis, 'clearTimeout');
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  await db.shutdown();
+  fs.rmSync(rootDir, { recursive: true, force: true });
+});
+
+// ---------------------------------------------------------------------------
+// Fake ACP client: push-driven notifications, a sendPrompt that can be held in flight.
+// ---------------------------------------------------------------------------
+
+interface FakeAcp {
+  acp: ACPClient;
+  sent: string[];
+  control: { hold: boolean };
+  push(notification: ACPNotification): void;
+  releaseHeld(): void;
+}
+
+function fakeAcp(): FakeAcp {
+  const queued: ACPNotification[] = [];
+  let wake: (() => void) | undefined;
+  const sent: string[] = [];
+  const control = { hold: false };
+  const held: Array<() => void> = [];
+
+  const notifications: AsyncIterable<ACPNotification> = {
+    [Symbol.asyncIterator]() {
+      return {
+        async next(): Promise<IteratorResult<ACPNotification>> {
+          while (queued.length === 0) {
+            await new Promise<void>((resolve) => {
+              wake = resolve;
+            });
+          }
+          const value = queued.shift();
+          if (value === undefined) return { done: true, value: undefined };
+          return { done: false, value };
+        },
+        async return(): Promise<IteratorResult<ACPNotification>> {
+          return { done: true, value: undefined };
+        },
+      };
+    },
+  };
+
+  const acp: ACPClient = {
+    initialize: () => Promise.resolve(),
+    newSession: () => Promise.resolve('acp-1'),
+    newSessionWithPrompt: () => Promise.resolve('acp-1'),
+    loadSession: () => Promise.resolve(),
+    sendPrompt: (prompt: string) => {
+      sent.push(prompt);
+      if (!control.hold) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        held.push(resolve);
+      });
+    },
+    cancel: () => {},
+    notifications,
+    sessionEnded: new Promise(() => {}),
+    close: () => Promise.resolve(),
+    kill: () => Promise.resolve(),
+    onTurnEnd() {},
+  };
+
+  return {
+    acp,
+    sent,
+    control,
+    push(notification) {
+      queued.push(notification);
+      const resolve = wake;
+      wake = undefined;
+      resolve?.();
+    },
+    releaseHeld() {
+      while (held.length > 0) held.shift()?.();
+    },
+  };
+}
+
+const chunk = (text: string): ACPNotification => ({
+  method: 'session/update',
+  params: { update: { sessionUpdate: 'agent_message_chunk', content: { text } } },
+});
+const toolCall: ACPNotification = {
+  method: 'session/update',
+  params: { update: { sessionUpdate: 'tool_call' } },
+};
+const thoughtChunk: ACPNotification = {
+  method: 'session/update',
+  params: { update: { sessionUpdate: 'agent_thought_chunk' } },
+};
+const usageUpdate: ACPNotification = { method: '_kiro.dev/metadata', params: {} };
+
+/** Let the notification consumer and any queued promises run. */
+async function settle(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+/** Handles of every setTimeout call with the given delay, in call order. */
+function armedHandles(delayMs: number): unknown[] {
+  const handles: unknown[] = [];
+  setSpy.mock.calls.forEach((call, index) => {
+    if (call[1] === delayMs) handles.push(setSpy.mock.results[index]?.value);
+  });
+  return handles;
+}
+
+/** The most recent handle armed with the given delay. */
+function lastArmed(delayMs: number): unknown {
+  const handles = armedHandles(delayMs);
+  return handles[handles.length - 1];
+}
+
+function wasCleared(handle: unknown): boolean {
+  return clearSpy.mock.calls.some((call) => call[0] === handle);
+}
+
+interface Setup {
+  mgr: SessionManager;
+  fake: FakeAcp;
+  handle: SessionHandle;
+}
+
+async function startSession(): Promise<Setup> {
+  const fake = fakeAcp();
+  const mgr = createSessionManager({
+    db,
+    sessionFiles: sf,
+    log,
+    acpSpawner: () => fake.acp,
+    sessionTimeout: {
+      inactivityMinutes: 10,
+      maxLifetimeMinutes: 120,
+      gracePeriodAfterMergeSeconds: 60,
+      turnEndCloseMinutes: 0,
+    },
+  });
+  const handle = await mgr.createSession('do the task');
+  await settle();
+  return { mgr, fake, handle };
+}
+
+/** Plant an active session on disk, for the resume test. */
+function plantSession(sessionId: string, extra: Partial<SessionMeta>): void {
+  const paths = sf.createSession(sessionId, 'Test prompt');
+  const meta: SessionMeta = {
+    session_id: sessionId,
+    original_prompt: 'Test prompt',
+    status: 'active',
+    created_at: Math.floor(Date.now() / 1000) - 60,
+    completed_at: null,
+    prs: [],
+    ...extra,
+  };
+  fs.writeFileSync(paths.meta, JSON.stringify(meta, null, 2) + '\n');
+}
+
+describe('the probe arms when the queue delivers a router prompt (papercuts W1 task 10.1, Requirement 3.1)', () => {
+  it('testResendProbeStarts', async () => {
+    const { mgr, fake, handle } = await startSession();
+    const before = armedHandles(PROBE_MS).length;
+
+    await mgr.injectPrompt(handle.sessionId, 'retry me', 'router');
+    await settle();
+
+    expect(fake.sent).toEqual(['retry me']);
+    expect(armedHandles(PROBE_MS).length).toBe(before + 1);
+  });
+
+  it('testCliPromptDoesNotArmResendProbe', async () => {
+    const { mgr, handle } = await startSession();
+    const before = armedHandles(PROBE_MS).length;
+
+    await mgr.injectPrompt(handle.sessionId, 'typed by hand', 'cli');
+    await settle();
+
+    expect(armedHandles(PROBE_MS).length).toBe(before);
+  });
+
+  it('testWebhookPromptArmsResendProbe', async () => {
+    const { mgr, handle } = await startSession();
+    const before = armedHandles(PROBE_MS).length;
+
+    await mgr.injectPrompt(handle.sessionId, 'from a webhook', 'webhook');
+    await settle();
+
+    expect(armedHandles(PROBE_MS).length).toBe(before + 1);
+  });
+});
+
+describe('the probe is cancelled by a real agent event (Requirement 3.6)', () => {
+  it('testResendProbeStaysArmedWithoutEvents', async () => {
+    const { mgr, handle } = await startSession();
+    await mgr.injectPrompt(handle.sessionId, 'retry me', 'router');
+    await settle();
+    const probe = lastArmed(PROBE_MS);
+
+    // Nothing has answered the prompt yet, so the probe must not be cancelled.
+    expect(wasCleared(probe)).toBe(false);
+  });
+
+  it('testResendProbeCancelsOnAgentResponse', async () => {
+    const { mgr, fake, handle } = await startSession();
+    await mgr.injectPrompt(handle.sessionId, 'retry me', 'router');
+    await settle();
+    const probe = lastArmed(PROBE_MS);
+
+    fake.push(chunk('on it'));
+    await settle();
+
+    expect(wasCleared(probe)).toBe(true);
+  });
+
+  it('testResendProbeCancelsOnToolCall', async () => {
+    const { mgr, fake, handle } = await startSession();
+    await mgr.injectPrompt(handle.sessionId, 'retry me', 'router');
+    await settle();
+    const probe = lastArmed(PROBE_MS);
+
+    fake.push(toolCall);
+    await settle();
+
+    expect(wasCleared(probe)).toBe(true);
+  });
+
+  it('testResendProbeCountsThoughtChunksAsActivity', async () => {
+    const { mgr, fake, handle } = await startSession();
+    await mgr.injectPrompt(handle.sessionId, 'retry me', 'router');
+    await settle();
+    const probe = lastArmed(PROBE_MS);
+
+    fake.push(thoughtChunk);
+    await settle();
+
+    expect(wasCleared(probe)).toBe(true);
+  });
+
+  it('testResendProbeIgnoresUsageUpdates', async () => {
+    const { mgr, fake, handle } = await startSession();
+    await mgr.injectPrompt(handle.sessionId, 'retry me', 'router');
+    await settle();
+    const probe = lastArmed(PROBE_MS);
+
+    fake.push(usageUpdate);
+    await settle();
+
+    expect(wasCleared(probe)).toBe(false);
+  });
+});
+
+describe('the probe waits for delivery and suspends the inactivity timer (Requirements 3.7, 3.9)', () => {
+  it('testResendProbeNotArmedWhileQueueBusy', async () => {
+    const { mgr, fake, handle } = await startSession();
+    fake.control.hold = true;
+
+    // The first prompt is in flight and held; the second waits behind it.
+    void mgr.injectPrompt(handle.sessionId, 'first', 'router');
+    await settle();
+    const afterFirst = armedHandles(PROBE_MS).length;
+    void mgr.injectPrompt(handle.sessionId, 'second', 'router');
+    await settle();
+
+    expect(fake.sent).toEqual(['first']);
+    expect(armedHandles(PROBE_MS).length).toBe(afterFirst);
+
+    // Once the first turn ends, the second is delivered and its probe arms.
+    fake.control.hold = false;
+    fake.releaseHeld();
+    await settle();
+
+    expect(fake.sent).toEqual(['first', 'second']);
+    expect(armedHandles(PROBE_MS).length).toBe(afterFirst + 1);
+  });
+
+  it('testArmingProbeClearsPendingInactivityTimer', async () => {
+    const { mgr, fake, handle } = await startSession();
+    // An agent notification resets the inactivity timer; delivery does not.
+    fake.push(chunk('working'));
+    await settle();
+    const pendingInactivity = lastArmed(INACTIVITY_MS);
+
+    await mgr.injectPrompt(handle.sessionId, 'retry me', 'router');
+    await settle();
+
+    expect(wasCleared(pendingInactivity)).toBe(true);
+  });
+
+  it('testResendProbeSuspendsInactivityWhileArmed', async () => {
+    const { mgr, fake, handle } = await startSession();
+    await mgr.injectPrompt(handle.sessionId, 'retry me', 'router');
+    await settle();
+    const armedBefore = armedHandles(INACTIVITY_MS).length;
+
+    // A usage update would normally reset the inactivity timer; while the probe is armed it does not.
+    fake.push(usageUpdate);
+    await settle();
+
+    expect(armedHandles(INACTIVITY_MS).length).toBe(armedBefore);
+  });
+
+  it('testProbeFirstPeriodEndResumesInactivityTimer', async () => {
+    const { mgr, handle } = await startSession();
+    await mgr.injectPrompt(handle.sessionId, 'retry me', 'router');
+    await settle();
+    const armedBefore = armedHandles(INACTIVITY_MS).length;
+
+    // Resend (task 12.1) is not built yet: the first period end only stops the probe and resumes
+    // the inactivity timer.
+    await vi.advanceTimersByTimeAsync(PROBE_MS);
+
+    expect(armedHandles(INACTIVITY_MS).length).toBe(armedBefore + 1);
+  });
+});
+
+describe('the resume prompt arms the probe (Requirement 3.7, Q8)', () => {
+  it('testResumePromptArmsResendProbe', async () => {
+    plantSession('sess-resume-probe', { kiro_session_id: 'acp-1', shutdown_at: 1000 });
+    const fake = fakeAcp();
+    const mgr = createSessionManager({
+      db,
+      sessionFiles: sf,
+      log,
+      acpSpawner: () => fake.acp,
+      sessionTimeout: {
+        inactivityMinutes: 10,
+        maxLifetimeMinutes: 120,
+        gracePeriodAfterMergeSeconds: 60,
+        turnEndCloseMinutes: 0,
+      },
+    });
+
+    const result = await mgr.resumeSessions();
+    expect(result).toEqual({ resumed: 1, terminated: 0 });
+
+    await vi.waitFor(() => {
+      expect(fake.sent).toEqual([ROUTER_RESUME_PROMPT]);
+    });
+    expect(armedHandles(PROBE_MS).length).toBeGreaterThan(0);
+    await mgr.shutdown();
+  });
+});
