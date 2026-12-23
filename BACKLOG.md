@@ -3332,6 +3332,8 @@ until a timeout (AR-5, AR-6, AR-15, AR-18).
 
 ### P2.69 — Early-stall re-prompt and short ids for `prompt --session-id`
 
+Superseded by continuous-mode-papercuts-w1/w2/w3 (ROADMAP 172-217).
+
 **Why this exists.** The only stall detector is the inactivity timer (`src/session-mgr.ts:734`,
 60 min in the operator config). In session `cd8d7297` the agent's first turn ended after one
 message (`usage_update` 08:19:22Z) and nothing happened for an hour; an overnight run lost 8 h
@@ -3364,6 +3366,8 @@ resolve prefixes, so operators paste full UUIDs to nudge (AR-5).
 ---
 
 ### P2.70 — Check watchdog falls back when check-runs is forbidden, and flags missing CI
+
+Superseded by continuous-mode-papercuts-w1/w2/w3 (ROADMAP 172-217).
 
 **Why this exists.** The check watchdog (`src/check-watchdog.ts`, started every 30 s at
 `src/index.ts:935`) is the fallback when a CI webhook is lost. It reads only
@@ -3415,6 +3419,8 @@ enabling the feature.
 
 ### P2.71 — Daemon-side disk preflight and build-output cleanup on merge
 
+Superseded by continuous-mode-papercuts-w1/w2/w3 (ROADMAP 172-217).
+
 **Why this exists.** The disk check lives only in the operator's session prompts (20 GB). A
 session started below it ends `blocked: disk low`, the continuous run stops, and nothing
 re-checks: 36 h of the 87 h AR-17 stall was this. On 2026-12-12 `/` had 18 GB free, under the
@@ -3455,6 +3461,8 @@ until the reaper's delayed sweep (AR-7).
 
 ### P2.72 — One ROADMAP item grammar, no spawn on an empty queue, cron pause gates continuous runs
 
+Superseded by continuous-mode-papercuts-w1/w2/w3 (ROADMAP 172-217).
+
 **Why this exists.** Three small mismatches waste sessions or surprise the operator:
 
 - `parseRoadmap` (`src/roadmap.ts:7-35`) treats any `- [ ]` line as an item, while session
@@ -3494,6 +3502,8 @@ until the reaper's delayed sweep (AR-7).
 
 ### P2.73 — Opencode ACP client
 
+Superseded by continuous-mode-papercuts-w4 (ROADMAP 162-171).
+
 **Why this exists.** A repo needs to be routed to a local model (omlx Qwen) without direct HTTP access to an external API. The `opencode run` binary is invoked through a gate command (e.g. `qwen_gate.sh`) that serialises access via `flock`. Because each prompt requires a full `opencode run --format json` process, this adapter trades concurrency for simplicity and isolation.
 
 **What changes.**
@@ -3525,6 +3535,8 @@ until the reaper's delayed sweep (AR-7).
 ---
 
 ### P2.74 — Opencode repo config + MCP config + permissions
+
+Superseded by continuous-mode-papercuts-w4 (ROADMAP 162-171).
 
 Depends on 157.
 
@@ -3561,6 +3573,8 @@ Depends on 157.
 
 ### P2.75 — Opencode adapter in session metadata + restart resume
 
+Superseded by continuous-mode-papercuts-w4 (ROADMAP 162-171).
+
 Depends on 150 and 158.
 
 **Why this exists.** When the daemon restarts, it needs to know which adapter type was used for each session so it can resume correctly. The adapter name must be persisted in session metadata and read back on restart. A config change on an existing repo must not switch a session's adapter.
@@ -3594,6 +3608,8 @@ Depends on 150 and 158.
 ---
 
 ### P2.76 — Pacing-aware spawning gate
+
+Superseded by continuous-mode-papercuts-w4 (ROADMAP 162-171).
 
 Depends on 151, 155, 157, 158, 159.
 
