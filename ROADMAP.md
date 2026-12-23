@@ -33,16 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 163. Opencode launch builder
-
-Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement task 2.1. Depends on item 162 (same `src/adapters/` directory; shares no code with it).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · task 2.1
-- [ ] Complete · PR: —
-
----
-
 ### 164. Opencode client core: session setup, notifications and `sendPrompt`
 
 Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -574,6 +564,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 163. Opencode launch builder
+
+Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 2.1. Depends on item 162 (same `src/adapters/` directory; shares no code with it).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · task 2.1
+- [x] Complete · PR: #241
+
+---
 
 ### 204. Web-auth email check matches what the middleware sees
 
