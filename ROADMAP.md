@@ -35,16 +35,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ---
 
-### 189. Session outcome sink
-
-Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement tasks 3.1, 3.2. Depends on item 187 (`parseBlockedReport`) and item 188 (`blockSession`).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 3.1, 3.2
-- [ ] Complete · PR: —
-
----
-
 ### 190. Blocked surfaces
 
 Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -316,6 +306,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 189. Session outcome sink
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 3.1, 3.2. Depends on item 187 (`parseBlockedReport`) and item 188 (`blockSession`).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 3.1, 3.2
+- [x] Complete · PR: #268
+
+---
 
 ### 188. Block operation
 
