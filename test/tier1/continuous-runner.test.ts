@@ -674,6 +674,62 @@ describe('shutdown', () => {
     await shutdownPromise;
     expect(shutdownDone).toBe(true);
   });
+
+  it('beginShutdown clears a pending timer synchronously (task 10.1, Requirement 8.4)', async () => {
+    const mgr = makeSessionMgr();
+    const github = makeGitHub('- [x] Task A\n- [ ] Task B\n');
+    const runner = createContinuousRunner({
+      getConfig: () => makeConfig(),
+      sessionMgr: mgr as unknown as SessionManager,
+      github,
+      log: makeLogger(),
+    });
+    const entry = { ...CRON_ENTRY, promptFile };
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
+
+    runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'merged');
+    expect(runner.getRunState('myorg/myrepo')!.phase).toBe('pending');
+
+    // Synchronous: nothing is awaited, the pending continuation is cancelled now.
+    runner.beginShutdown();
+
+    await vi.runAllTimersAsync();
+    expect(mgr.createSessionCalls).toHaveLength(1);
+  });
+
+  it('beginShutdown stops a fetch-phase run whose ROADMAP fetch returns afterwards (task 10.1, Requirement 8.4)', async () => {
+    const mgr = makeSessionMgr();
+    const github = makeGitHub();
+    let fetchCalls = 0;
+    let resolveFetch: (value: string) => void = () => {};
+    vi.spyOn(github, 'getFileContents').mockImplementation(async () => {
+      fetchCalls += 1;
+      if (fetchCalls === 1) return '- [ ] Task A\n';
+      return new Promise<string>((resolve) => {
+        resolveFetch = resolve;
+      });
+    });
+    const runner = createContinuousRunner({
+      getConfig: () => makeConfig(),
+      sessionMgr: mgr as unknown as SessionManager,
+      github,
+      log: makeLogger(),
+    });
+    const entry = { ...CRON_ENTRY, promptFile };
+    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
+    expect(mgr.createSessionCalls).toHaveLength(1);
+
+    runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'merged');
+    await vi.runAllTimersAsync(); // continuation starts and awaits the ROADMAP fetch
+    expect(runner.getRunState('myorg/myrepo')!.phase).toBe('fetching');
+
+    // beginShutdown alone (no shutdown()) must stop the continuation once the fetch returns.
+    runner.beginShutdown();
+    resolveFetch('- [ ] Task B\n');
+    await vi.runAllTimersAsync();
+
+    expect(mgr.createSessionCalls).toHaveLength(1);
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -123,6 +123,12 @@ export interface ContinuousRunner {
   /** All known runs (active and recently stopped), mapped to DTO for CLI output. */
   listRuns(): ContinuousRunDTO[];
   /** Called during daemon shutdown. Async to wait for in-flight continuations. */
+  /**
+   * Synchronously stop new starts: set the shutdown flag and clear every
+   * pending timer, without awaiting anything (Requirement 8.4). Call before
+   * abortStartingSessions and shutdown().
+   */
+  beginShutdown(): void;
   shutdown(): Promise<void>;
 }
 
@@ -573,7 +579,7 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       });
     },
 
-    async shutdown(): Promise<void> {
+    beginShutdown(): void {
       shuttingDown = true;
 
       // Clear all pending timers
@@ -581,6 +587,10 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
         clearTimeout(timer);
       }
       pendingTimers.clear();
+    },
+
+    async shutdown(): Promise<void> {
+      runner.beginShutdown();
 
       // Await all in-flight continuations to prevent createSession after sessionMgr.shutdown()
       await Promise.all([...inFlightContinuations.values()]);
