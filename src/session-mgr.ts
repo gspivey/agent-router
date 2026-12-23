@@ -326,6 +326,10 @@ export interface ResendProbeState {
   lastEventAt: number;
   /** Whether the probe is currently running. */
   isActive: boolean;
+  /** Whether the single resend has been enqueued (the probe is in its second quiet period). */
+  resent: boolean;
+  /** Whether the enqueued resend has been delivered to the agent. */
+  resendDelivered: boolean;
 }
 
 export interface SessionManager {
@@ -496,6 +500,12 @@ export const TURN_END_GITHUB_ERROR_MAX_RETRIES = 3;
  * before the resend probe triggers (papercuts W1 requirement 3.1, PROMPT_RESEND_TIMEOUT_MINUTES).
  */
 export const PROMPT_RESEND_TIMEOUT_MINUTES = 5;
+
+/** Stream event written when the resend probe resends a silent injected prompt (papercuts W1 task 12.1). */
+export const STREAM_EVENT_PROMPT_RESENT = 'prompt_resent';
+
+/** Stream event written when the resend probe gives up on a prompt (papercuts W1 task 12.1). */
+export const STREAM_EVENT_PROMPT_DROPPED = 'prompt_dropped';
 
 /** Message prefix of the `completeSession` rejection for a `github_error` verify (papercuts W1 task 7.1). */
 const GITHUB_VERIFICATION_FAILED_PREFIX = 'GitHub verification failed: ';
@@ -1540,7 +1550,14 @@ export function createSessionManager(deps: {
       state.inactivityTimer = undefined;
     }
 
-    state.resendProbe = { promptId, originalPrompt, lastEventAt: Date.now(), isActive: true };
+    state.resendProbe = {
+      promptId,
+      originalPrompt,
+      lastEventAt: Date.now(),
+      isActive: true,
+      resent: false,
+      resendDelivered: false,
+    };
     state.resendProbeTimer = setTimeout(() => {
       state.resendProbeTimer = undefined;
       onResendProbeFirstPeriodEnd(sessionId, promptId);
@@ -1559,13 +1576,95 @@ export function createSessionManager(deps: {
   }
 
   /**
-   * End of the first quiet period. Safe default for this task: stop the probe and resume the
-   * inactivity timer. Task 12.1 replaces it with the single resend.
+   * End of the first quiet period (papercuts W1 task 12.1, requirements 3.1 to 3.3). Triggers
+   * exactly once: cancels the hung turn, which is this prompt's own turn because the probe armed
+   * at its delivery, and enqueues the single resend as a router prompt. The second quiet period
+   * starts at the enqueue, not at delivery, so an agent that ignores session/cancel cannot keep
+   * the probe waiting until max lifetime. The inactivity timer stays suspended throughout.
    */
   function onResendProbeFirstPeriodEnd(sessionId: string, promptId: string): void {
     if (!registry.has(sessionId)) return;
+    const state = sessionStates.get(sessionId);
+    const probe = state?.resendProbe;
+    if (state === undefined || probe === undefined || !probe.isActive) return;
+    if (probe.promptId !== promptId || probe.resent) return;
+    const handle = registry.get(sessionId);
+    if (handle === undefined) return;
+
+    probe.resent = true;
+    try {
+      handle.acp.cancel();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log.warn('session/cancel failed before resend', { sessionId, promptId, error: msg });
+    }
+
+    const delivered = handle.turnQueue.enqueue(probe.originalPrompt, 'router', undefined, () =>
+      onResendDelivering(sessionId, promptId),
+    );
+    sessionFiles.appendStream(sessionId, {
+      ts: new Date().toISOString(),
+      source: 'router',
+      type: STREAM_EVENT_PROMPT_RESENT,
+      promptId,
+    });
+    log.info('Resending silent prompt', { sessionId, promptId });
+
+    state.resendProbeTimer = setTimeout(() => {
+      state.resendProbeTimer = undefined;
+      onResendProbeSecondPeriodEnd(sessionId, promptId);
+    }, PROMPT_RESEND_TIMEOUT_MINUTES * 60_000);
+
+    delivered.catch((err: unknown) => {
+      onResendEnqueueRejected(sessionId, promptId, err);
+    });
+  }
+
+  /**
+   * The resend is delivered once the cancelled turn frees the queue (papercuts W1 task 12.1).
+   * It only records the delivery: it never arms a second probe, so the prompt is resent once.
+   */
+  function onResendDelivering(sessionId: string, promptId: string): void {
+    const probe = sessionStates.get(sessionId)?.resendProbe;
+    if (probe === undefined || probe.promptId !== promptId) return;
+    probe.resendDelivered = true;
+  }
+
+  /**
+   * End of the second quiet period with no real agent event (papercuts W1 task 12.1, requirement
+   * 3.3): the prompt is dropped. Logs a warning, writes `prompt_dropped`, stops monitoring and
+   * resumes the inactivity timer.
+   */
+  function onResendProbeSecondPeriodEnd(sessionId: string, promptId: string): void {
+    if (!registry.has(sessionId)) return;
+    const probe = sessionStates.get(sessionId)?.resendProbe;
+    if (probe === undefined || !probe.isActive || probe.promptId !== promptId || !probe.resent) return;
+    log.warn('Injected prompt dropped: no agent event after resend', {
+      sessionId,
+      promptId,
+      resendDelivered: probe.resendDelivered,
+    });
+    dropResendProbe(sessionId, promptId);
+  }
+
+  /** The resend enqueue rejected: the prompt is dropped the same way (papercuts W1 task 12.1). */
+  function onResendEnqueueRejected(sessionId: string, promptId: string, err: unknown): void {
+    if (!registry.has(sessionId)) return;
     const probe = sessionStates.get(sessionId)?.resendProbe;
     if (probe === undefined || !probe.isActive || probe.promptId !== promptId) return;
+    const msg = err instanceof Error ? err.message : String(err);
+    log.warn('Resend of injected prompt failed, prompt dropped', { sessionId, promptId, error: msg });
+    dropResendProbe(sessionId, promptId);
+  }
+
+  /** Write `prompt_dropped`, stop the probe and resume the inactivity timer. */
+  function dropResendProbe(sessionId: string, promptId: string): void {
+    sessionFiles.appendStream(sessionId, {
+      ts: new Date().toISOString(),
+      source: 'router',
+      type: STREAM_EVENT_PROMPT_DROPPED,
+      promptId,
+    });
     stopResendProbe(sessionId);
     resumeInactivityTimer(sessionId);
   }
