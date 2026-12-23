@@ -23,7 +23,7 @@ import { createSessionFiles, type SessionFiles } from '../../src/session-files.j
 import { initDatabase, type Database } from '../../src/db.js';
 import { createLogger, type Logger } from '../../src/log.js';
 import type { ACPClient, ACPNotification } from '../../src/acp.js';
-import type { VerifySessionFn } from '../../src/verify-session.js';
+import type { VerifyResult, VerifySessionFn } from '../../src/verify-session.js';
 
 const SIX_MIN_MS = 6 * 60_000;
 const FORTY_FIVE_MIN_MS = 45 * 60_000;
@@ -792,9 +792,15 @@ describe('the close timer fires and closes the session (papercuts W1 task 5.1, R
   });
 
   it('testCompleteSessionRejectionIsCaught', async () => {
+    // The fire's own verify reports no_prs, so the handler calls completeSession; that call's
     // verify reports github_error, so completeSession rejects with "GitHub verification failed".
-    const verify: VerifySessionFn = () =>
-      Promise.resolve({ verified: false, reason: 'github_error', error: 'boom' });
+    let calls = 0;
+    const verify: VerifySessionFn = () => {
+      calls += 1;
+      return Promise.resolve(
+        calls === 1 ? { verified: false, reason: 'no_prs' } : { verified: false, reason: 'github_error', error: 'boom' },
+      );
+    };
     const { mgr, fake, handle } = await startSession(6, 5, { verify });
     const logError = vi.spyOn(log, 'error');
     fake.push(chunk('Task complete'));
@@ -810,5 +816,169 @@ describe('the close timer fires and closes the session (papercuts W1 task 5.1, R
     expect(mgr.getActiveSession(handle.sessionId)).not.toBeNull();
     // The suspended inactivity timer resumes: a new five-minute timer is armed after the fire.
     expect(armedHandles(FIVE_MIN_MS).length).toBeGreaterThan(inactivityBefore);
+  });
+});
+
+describe('the close timer handles terminal verify outcomes at fire time (papercuts W1 task 6.1, Requirements 1.8, 1.14, 1.16, 1.17)', () => {
+  const REASON = 'ended_without_report: Task complete';
+  const FIVE_MIN_MS = 5 * 60_000;
+
+  /**
+   * A verify whose first call stays pending until release() and whose later calls resolve
+   * `no_prs`, so the completeSession that a close may reach through verify settles at once.
+   */
+  function gatedVerify(): { verify: VerifySessionFn; release(result: VerifyResult): void } {
+    let resolveFirst: ((result: VerifyResult) => void) | undefined;
+    let first = true;
+    const verify: VerifySessionFn = () => {
+      if (!first) return Promise.resolve({ verified: false, reason: 'no_prs' });
+      first = false;
+      return new Promise<VerifyResult>((resolve) => {
+        resolveFirst = resolve;
+      });
+    };
+    return {
+      verify,
+      release(result) {
+        resolveFirst?.(result);
+      },
+    };
+  }
+
+  it('testFireTimeVerifiedMergedGoesThroughHandleVerifiedMerged', async () => {
+    const verify: VerifySessionFn = () => Promise.resolve({ verified: true, termination_reason: 'merged' });
+    const { mgr, fake, handle } = await startSession(6, 5, { verify });
+    const handleMerged = vi.spyOn(mgr, 'handleVerifiedMerged');
+    const complete = vi.spyOn(mgr, 'completeSession');
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS);
+    await settle();
+
+    expect(handleMerged).toHaveBeenCalledWith(handle.sessionId);
+    expect(complete).toHaveBeenCalledWith(handle.sessionId, 'merged');
+    // The session ends through completeSession's 60-second grace period, not at once.
+    expect(mgr.getActiveSession(handle.sessionId)).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle();
+    expect(mgr.getActiveSession(handle.sessionId)).toBeNull();
+  });
+
+  it('testFireTimeVerifiedClosedWithoutMergeCleansUpDirectly', async () => {
+    const verify: VerifySessionFn = () =>
+      Promise.resolve({ verified: true, termination_reason: 'closed_without_merge' });
+    const { mgr, fake, handle } = await startSession(6, 5, { verify });
+    const handleMerged = vi.spyOn(mgr, 'handleVerifiedMerged');
+    const complete = vi.spyOn(mgr, 'completeSession');
+    const kill = vi.spyOn(fake.acp, 'kill');
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS);
+    await settle();
+
+    // No handleVerifiedMerged (it would record a `merged` stream entry) and no completeSession:
+    // the session is removed at once and its agent killed.
+    expect(handleMerged).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+    expect(mgr.getActiveSession(handle.sessionId)).toBeNull();
+    expect(kill).toHaveBeenCalled();
+  });
+
+  it('testFireTimeUnknownSessionCancelsTimer', async () => {
+    const verify: VerifySessionFn = () => Promise.resolve({ verified: false, reason: 'unknown_session' });
+    const { mgr, fake, handle } = await startSession(6, 5, { verify });
+    const complete = vi.spyOn(mgr, 'completeSession');
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+    const inactivityBefore = armedHandles(FIVE_MIN_MS).length;
+
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS);
+    await settle();
+
+    expect(complete).not.toHaveBeenCalled();
+    expect(mgr.getActiveSession(handle.sessionId)).not.toBeNull();
+    // Take no further close action, and the suspended inactivity timer resumes.
+    expect(armedHandles(FIVE_MIN_MS).length).toBeGreaterThan(inactivityBefore);
+  });
+
+  it('testUnwiredVerifyCallsCompleteSession', async () => {
+    const { mgr, fake, handle } = await startSession(6);
+    const complete = vi.spyOn(mgr, 'completeSession');
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS);
+
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(complete).toHaveBeenCalledWith(handle.sessionId, REASON);
+  });
+
+  it('testEventDuringFireTimeVerifyAbortsClose', async () => {
+    const gate = gatedVerify();
+    const { mgr, fake, handle } = await startSession(6, 5, { verify: gate.verify });
+    const complete = vi.spyOn(mgr, 'completeSession');
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS); // fires; verify is pending
+    fake.push(chunk('more'));
+    await settle(); // the event arrives while verify is pending and re-arms the close timer
+    gate.release({ verified: false, reason: 'no_prs' });
+    await settle();
+
+    // The fired close is abandoned: no completeSession, and no second close timer from it.
+    expect(complete).not.toHaveBeenCalled();
+    expect(mgr.getActiveSession(handle.sessionId)).not.toBeNull();
+    // Only the timer the event armed remains: it fires six minutes later with the new message.
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS - 1);
+    expect(complete).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(complete).toHaveBeenCalledWith(handle.sessionId, `ended_without_report: Task completemore`);
+  });
+
+  it('testEnqueueDuringFireTimeVerifyAbortsClose', async () => {
+    const gate = gatedVerify();
+    const { mgr, fake, handle } = await startSession(6, 5, { verify: gate.verify });
+    const complete = vi.spyOn(mgr, 'completeSession');
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS); // fires; verify is pending
+    await mgr.injectPrompt(handle.sessionId, 'follow-up', 'cli');
+    await settle();
+    const inactivityBefore = armedHandles(FIVE_MIN_MS).length;
+
+    gate.release({ verified: false, reason: 'no_prs' });
+    await settle();
+
+    expect(complete).not.toHaveBeenCalled();
+    expect(mgr.getActiveSession(handle.sessionId)).not.toBeNull();
+    // The abort resumes the inactivity timer once the enqueue's own transition has run.
+    expect(armedHandles(FIVE_MIN_MS).length).toBeGreaterThan(inactivityBefore);
+  });
+
+  it('testRemovedDuringFireTimeVerifyReturns', async () => {
+    const gate = gatedVerify();
+    const { mgr, fake, handle } = await startSession(6, 5, { verify: gate.verify });
+    const complete = vi.spyOn(mgr, 'completeSession');
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS); // fires; verify is pending
+    await mgr.terminateSession(handle.sessionId, 'killed_by_operator');
+    complete.mockClear();
+
+    gate.release({ verified: false, reason: 'no_prs' });
+    await expect(settle()).resolves.toBeUndefined();
+
+    expect(complete).not.toHaveBeenCalled();
+    expect(mgr.getActiveSession(handle.sessionId)).toBeNull();
   });
 });

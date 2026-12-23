@@ -87,3 +87,42 @@ describe('the close timer fires through the daemon (papercuts W1 task 5.1, Requi
     expect(endEntry!['reason']).toBe('ended_without_report: Task complete');
   }, 30_000);
 });
+
+describe('the close timer handles a verify result at fire time through the daemon (papercuts W1 task 6.1, Requirement 1.14)', () => {
+  it('leaves the session open when verify reports unknown_session at fire time', async () => {
+    const verifyCalls: string[] = [];
+    mgr = createSessionManager({
+      db,
+      sessionFiles: sf,
+      log,
+      acpSpawner: () =>
+        spawnACPClient(process.execPath, ['--import', 'tsx/esm', path.resolve(__dirname, '../harness/fake-kiro-process.ts')], {
+          FAKE_KIRO_SCENARIO: TURN_END_SCENARIO,
+        }),
+      sessionTimeout: {
+        inactivityMinutes: 5,
+        maxLifetimeMinutes: 120,
+        gracePeriodAfterMergeSeconds: 60,
+        turnEndCloseMinutes: 2 / 60,
+      },
+      verify: (sessionId) => {
+        verifyCalls.push(sessionId);
+        return Promise.resolve({ verified: false, reason: 'unknown_session' });
+      },
+    });
+
+    const handle = await mgr.createSession('do the task');
+
+    // The close timer fires about two seconds after the scripted end_turn and asks verify once.
+    const deadline = Date.now() + 15_000;
+    while (verifyCalls.length === 0 && Date.now() < deadline) {
+      await sleep(50);
+    }
+    await sleep(300);
+
+    // No completeSession follows: it would call verify a second time and write a session_ended.
+    expect(verifyCalls).toEqual([handle.sessionId]);
+    expect(mgr.getActiveSession(handle.sessionId)).not.toBeNull();
+    expect(readStreamEntries(handle.paths.dir).some((e) => e['type'] === 'session_ended')).toBe(false);
+  }, 30_000);
+});

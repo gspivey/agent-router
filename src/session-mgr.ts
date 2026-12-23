@@ -304,6 +304,12 @@ export interface SessionState {
    * callback cannot re-enter completeSession from inside its own verify.
    */
   completing: boolean;
+  /**
+   * Incremented by every arm and every cancel of the close timer, and by a real agent event
+   * or prompt enqueue that cancels it. A fire handler that awaits verify compares it with the
+   * value it recorded at fire time to notice an event that arrived meanwhile (C1 row 18).
+   */
+  closeTimerGeneration: number;
 }
 
 export interface SessionManager {
@@ -820,6 +826,7 @@ export function createSessionManager(deps: {
         graceTimer: undefined,
         completionFlag: false,
         completing: false,
+        closeTimerGeneration: 0,
       };
       sessionStates.set(sessionId, state);
     }
@@ -1171,30 +1178,38 @@ export function createSessionManager(deps: {
           }
         }
 
-        // Remove from registry before kill to prevent monitorSubprocessExit from overwriting
-        // Fire onSessionEnded before removing so the callback can see final meta
-        const inactivityHandle = registry.get(sessionId);
-        const inactivityReason = (() => {
-          try { return sessionFiles.readMeta(sessionId).termination_reason ?? 'timeout_inactivity'; } catch { return 'timeout_inactivity'; }
-        })();
-        fireOnSessionEnded(sessionId, inactivityHandle?.repo ?? undefined, inactivityReason);
-        registry.remove(sessionId);
-        clearSessionTimers(sessionId);
-        clearPendingWakesForSession(sessionId);
-        removeSessionWorktree(sessionId);
-        sessionStates.delete(sessionId);
-
-        markTerminalAndNotifyReaper(sessionId);
-        onSessionEnd?.(sessionId);
-
-        acp.kill().catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          log.error('Failed to kill inactivity-timed-out session', { sessionId, error: msg });
-        });
+        removeAndKillSession(sessionId, acp, 'Failed to kill inactivity-timed-out session');
       })();
     }, inactivityMs);
 
     state.inactivityTimer = timer;
+  }
+
+  /**
+   * Remove a session that has ended and kill its agent: the end shared by the inactivity
+   * watchdog and the close timer's verified-result path (papercuts W1 task 6.1). Fires
+   * onSessionEnded before removal so the callback sees the final meta, and removes the
+   * registry entry before the kill so monitorSubprocessExit cannot overwrite the end.
+   */
+  function removeAndKillSession(sessionId: string, acp: ACPClient, killFailureMessage: string): void {
+    const handle = registry.get(sessionId);
+    const reason = (() => {
+      try { return sessionFiles.readMeta(sessionId).termination_reason ?? 'timeout_inactivity'; } catch { return 'timeout_inactivity'; }
+    })();
+    fireOnSessionEnded(sessionId, handle?.repo ?? undefined, reason);
+    registry.remove(sessionId);
+    clearSessionTimers(sessionId);
+    clearPendingWakesForSession(sessionId);
+    removeSessionWorktree(sessionId);
+    sessionStates.delete(sessionId);
+
+    markTerminalAndNotifyReaper(sessionId);
+    onSessionEnd?.(sessionId);
+
+    acp.kill().catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      log.error(killFailureMessage, { sessionId, error: msg });
+    });
   }
 
   // --- Turn-end close timer (C1; papercuts W1 tasks 2.1 and 2.2) -----------
@@ -1221,6 +1236,7 @@ export function createSessionManager(deps: {
   function resetTurnEndCloseTimer(sessionId: string, finalMessage: string): void {
     disarmTurnEndCloseTimer(sessionId);
     const state = getOrCreateState(sessionId);
+    state.closeTimerGeneration += 1;
     const close = turnEndCloseOf(sessionId);
     const now = Date.now();
     const minutes = TURN_END_WAIT_MESSAGE_REGEX.test(finalMessage)
@@ -1248,30 +1264,107 @@ export function createSessionManager(deps: {
   }
 
   /**
-   * Close the session from its fired close timer (requirement 1.9). A session that is no longer
-   * registered is left alone (requirement 1.15). A rejected completeSession is logged, the close
-   * timer is disarmed and the suspended inactivity timer resumes, so no rejection goes unhandled
-   * and the session keeps a watchdog (requirement 1.18).
+   * Fire the close timer (requirement 1.9; papercuts W1 task 6.1). A session that is no longer
+   * registered is left alone (requirement 1.15). Without a wired verify the session closes
+   * directly. With one, the handler verifies the PRs while `completing` is set and then acts on
+   * the result: `verified` ends the session through the same paths as a watchdog verify, the
+   * close is abandoned when an agent event or a prompt enqueue arrived during verify
+   * (requirements 1.14, 1.17), and an `unknown_session` result takes no further close action.
+   * `prs_still_open` and `github_error` resume the inactivity timer for now; task 7.1 replaces
+   * that default with the retry handling.
    */
   function fireTurnEndClose(sessionId: string): void {
     if (!registry.has(sessionId)) return;
+    const generation = getOrCreateState(sessionId).closeTimerGeneration;
     const reason = turnEndCloseReason(turnEndCloseOf(sessionId).finalMessage);
+    if (verify === undefined) {
+      completeAfterTurnEnd(sessionId, reason);
+      return;
+    }
+    void (async () => {
+      setCompleting(sessionId, true);
+      let result: VerifyResult;
+      try {
+        result = await verify(sessionId);
+      } catch (err: unknown) {
+        setCompleting(sessionId, false);
+        const msg = err instanceof Error ? err.message : String(err);
+        log.error('turn-end close: verify threw, close abandoned', { sessionId, error: msg });
+        resumeInactivityTimer(sessionId);
+        return;
+      }
+      setCompleting(sessionId, false);
+
+      // Requirement 1.15: a session removed during verify is left untouched.
+      const handle = registry.get(sessionId);
+      if (handle === undefined) return;
+      // Row 18: an agent event or a prompt enqueue during verify cancels the close, which
+      // changes the generation (or leaves a prompt pending); abandon it and create no timer.
+      if (sessionStates.get(sessionId)?.closeTimerGeneration !== generation || handle.turnQueue.pending() > 0) {
+        log.info('turn-end close abandoned: an event or prompt arrived during verify', { sessionId });
+        resumeInactivityTimer(sessionId);
+        return;
+      }
+
+      if (result.verified) {
+        if (result.termination_reason === 'merged') {
+          // The verifier's own callback returned early while `completing` was set, so the
+          // merge completes the session here, through completeSession's grace period.
+          manager.handleVerifiedMerged(sessionId);
+        } else {
+          // Not handleVerifiedMerged: that would record a `merged` stream entry.
+          removeAndKillSession(sessionId, handle.acp, 'Failed to kill session after turn-end close verify');
+        }
+        return;
+      }
+      switch (result.reason) {
+        case 'no_prs':
+        case 'already_verified':
+          completeAfterTurnEnd(sessionId, reason);
+          return;
+        case 'unknown_session':
+          resumeInactivityTimer(sessionId);
+          return;
+        case 'prs_still_open':
+        case 'github_error':
+          resumeInactivityTimer(sessionId);
+          return;
+      }
+    })();
+  }
+
+  /**
+   * Call completeSession from the close timer. A rejection is logged, the close timer is
+   * disarmed and the suspended inactivity timer resumes, so no rejection goes unhandled and the
+   * session keeps a watchdog (requirement 1.18).
+   */
+  function completeAfterTurnEnd(sessionId: string, reason: string): void {
     manager.completeSession(sessionId, reason).catch((err: unknown) => {
       const msg = err instanceof Error ? err.message : String(err);
       log.error('turn-end close: completeSession failed', { sessionId, error: msg });
       disarmTurnEndCloseTimer(sessionId);
-      const acp = acpOf(sessionId);
-      if (acp !== undefined) resetInactivityTimer(sessionId, acp);
+      resumeInactivityTimer(sessionId);
     });
   }
 
   /**
+   * Resume the inactivity timer of a registered or still-starting session. resetInactivityTimer
+   * does nothing while the close timer is armed, so this is safe to call in any state.
+   */
+  function resumeInactivityTimer(sessionId: string): void {
+    const acp = acpOf(sessionId);
+    if (acp !== undefined) resetInactivityTimer(sessionId, acp);
+  }
+
+  /**
    * Clear the armed close timer handle without resuming the inactivity timer. Returns whether
-   * a timer was armed. The accumulated final message is kept.
+   * a timer was armed. The accumulated final message is kept. Every call advances the arm
+   * generation, armed or not, so an event that cancels during a fire-time verify is noticed.
    */
   function disarmTurnEndCloseTimer(sessionId: string): boolean {
     const state = sessionStates.get(sessionId);
     if (state === undefined) return false;
+    state.closeTimerGeneration += 1;
     if (state.turnEndClose !== undefined) state.turnEndClose.isActive = false;
     if (state.turnEndCloseTimer === undefined) return false;
     clearTimeout(state.turnEndCloseTimer);
