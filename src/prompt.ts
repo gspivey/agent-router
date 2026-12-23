@@ -50,7 +50,12 @@ export function composeCheckRunPrompt(payload: CheckRunPayload): string {
   const prNumber = payload.check_run.pull_requests[0]?.number;
   const summary = payload.check_run.output.summary ?? '(no output summary)';
   const conclusion = payload.check_run.conclusion ?? 'unknown';
-  const verb = conclusion === 'success' ? 'passed' : 'failed';
+  const verb =
+    conclusion === 'success' ? 'passed' :
+    conclusion === 'failure' ? 'failed' :
+    conclusion === 'skipped' ? 'was skipped' :
+    conclusion === 'neutral' ? 'finished neutral' :
+    'failed'; // a null conclusion (check not completed) and any other conclusion keep the fallback
   return [
     PREAMBLE,
     '',
