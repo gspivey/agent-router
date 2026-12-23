@@ -33,16 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 176. Fire the close timer
-
-Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement task 5.1. Depends on item 175 (the arm-time guards must land before the timer can fire).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 5.1
-- [ ] Complete · PR: —
-
----
-
 ### 177. Handle `verified`, `unknown_session` and an unwired `verify` at fire time
 
 Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -444,6 +434,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 176. Fire the close timer
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 5.1. Depends on item 175 (the arm-time guards must land before the timer can fire).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 5.1
+- [x] Complete · PR: #254
+
+---
 
 ### 175. Guard the close timer
 
