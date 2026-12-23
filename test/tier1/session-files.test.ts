@@ -1,15 +1,20 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, expectTypeOf } from 'vitest';
 import * as fc from 'fast-check';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import {
   createSessionFiles,
+  parseBlockedReport,
+  BLOCKED_NEEDS_VALUES,
+  BLOCKED_OPTIONS_MAX_COUNT,
+  BLOCKED_OPTION_MAX_LENGTH,
   type SessionFiles,
   type StreamEntry,
   type SessionMeta,
   type PromptSource,
 } from '../../src/session-files.js';
+import type { BlockedNeeds } from '../../src/task-types.js';
 
 // Use /dev/shm (ramdisk) for property tests when available — avoids slow fsync
 // calls on spinning/SSD storage that add ~15ms per iteration (1.5s for 100 runs).
@@ -684,5 +689,163 @@ describe('createSession — error paths (task 11.11)', () => {
 
     // Suppress unused variable warning
     void paths;
+  });
+});
+
+describe('blocked status (ROADMAP 187, task 1.1)', () => {
+  it('testUpdateMetaAcceptsBlockedStatus', () => {
+    sf.createSession('blk-001', 'Work on item');
+    sf.updateMeta('blk-001', {
+      status: 'blocked',
+      termination_reason: 'blocked',
+      completed_at: 1_800_000_000,
+      blocked: { item: '151a', question: 'Need a token?', reason_code: 'credential' },
+    });
+    const meta = sf.readMeta('blk-001');
+    expect(meta.status).toBe('blocked');
+    expect(meta.termination_reason).toBe('blocked');
+    expect(meta.blocked).toEqual({ item: '151a', question: 'Need a token?', reason_code: 'credential' });
+  });
+
+  it('a blocked session refuses further non-reaper updateMeta patches', () => {
+    sf.createSession('blk-002', 'Work on item');
+    sf.updateMeta('blk-002', { status: 'blocked', termination_reason: 'blocked', completed_at: 1 });
+    expect(() => sf.updateMeta('blk-002', { status: 'completed' })).toThrow(/status is 'blocked'/);
+  });
+});
+
+describe('parseBlockedReport (ROADMAP 187, task 1.2)', () => {
+  it('testParseBlockedReportKeepsFields', () => {
+    expect(
+      parseBlockedReport({
+        item: '151a',
+        question: 'Which way?',
+        reason_code: 'decision',
+        options: ['A', 'B'],
+        needs: 'decision',
+      })
+    ).toEqual({
+      item: '151a',
+      question: 'Which way?',
+      reason_code: 'decision',
+      options: ['A', 'B'],
+      needs: 'decision',
+    });
+  });
+
+  it('testParseBlockedReportWithoutItem', () => {
+    expect(parseBlockedReport({ question: 'q', item: '' })).toEqual({ question: 'q' });
+    expect(parseBlockedReport({ question: 'q' })).toEqual({ question: 'q' });
+  });
+
+  it('testParseBlockedReportNullItemIsAbsent', () => {
+    expect(parseBlockedReport({ item: null, question: 'q' })).toEqual({ question: 'q' });
+  });
+
+  it('testParseBlockedReportUndefinedIsRunWide', () => {
+    expect(parseBlockedReport(undefined)).toEqual({});
+    expect(parseBlockedReport(null)).toEqual({});
+  });
+
+  it('testParseBlockedReportAcceptsNumberItem', () => {
+    expect(parseBlockedReport({ item: 152 })).toEqual({ item: '152' });
+  });
+
+  it('testParseBlockedReportRejectsBadItem', () => {
+    expect(parseBlockedReport({ item: 'item 151a' })).toBeNull();
+    expect(parseBlockedReport({ item: '151A' })).toBeNull();
+    expect(parseBlockedReport({ item: true })).toBeNull();
+    expect(parseBlockedReport({ item: 1.5 })).toBeNull();
+  });
+
+  it('testParseBlockedReportAcceptsChoiceOptions', () => {
+    expect(parseBlockedReport({ options: ['yes', 'no'] })).toEqual({ options: ['yes', 'no'] });
+  });
+
+  it('testParseBlockedReportCapsOptions', () => {
+    const many = Array.from({ length: BLOCKED_OPTIONS_MAX_COUNT + 5 }, (_, i) => `opt-${i}`);
+    const kept = parseBlockedReport({ options: many });
+    expect(kept?.options).toEqual(many.slice(0, BLOCKED_OPTIONS_MAX_COUNT));
+    const long = 'x'.repeat(BLOCKED_OPTION_MAX_LENGTH + 50);
+    expect(parseBlockedReport({ options: [long] })?.options?.[0]).toHaveLength(BLOCKED_OPTION_MAX_LENGTH);
+  });
+
+  it('testParseBlockedReportDropsEmptyBeforeCapping', () => {
+    const padded = ['', 'a', '', 'b'].concat(Array.from({ length: BLOCKED_OPTIONS_MAX_COUNT }, (_, i) => `n${i}`));
+    const kept = parseBlockedReport({ options: padded });
+    expect(kept?.options).toEqual(['a', 'b', ...Array.from({ length: BLOCKED_OPTIONS_MAX_COUNT - 2 }, (_, i) => `n${i}`)]);
+  });
+
+  it('testParseBlockedReportRejectsBadOptions', () => {
+    expect(parseBlockedReport({ options: ['ok', 42] })).toBeNull();
+    expect(parseBlockedReport({ options: 'yes' })).toBeNull();
+  });
+
+  it('testParseBlockedReportRejectsBadNeeds', () => {
+    expect(parseBlockedReport({ needs: 'coffee' })).toBeNull();
+    expect(parseBlockedReport({ needs: 3 })).toBeNull();
+  });
+
+  it('testParseBlockedReportRejectsNonObject', () => {
+    expect(parseBlockedReport('blocked')).toBeNull();
+    expect(parseBlockedReport(42)).toBeNull();
+    expect(parseBlockedReport(['item'])).toBeNull();
+  });
+
+  it('testParseBlockedReportWithoutOptionsOrNeeds', () => {
+    expect(parseBlockedReport({ item: '152', reason_code: 'ci' })).toEqual({ item: '152', reason_code: 'ci' });
+    expect(parseBlockedReport({})).toEqual({});
+  });
+
+  it('testBlockedNeedsValuesCoverUnion', () => {
+    expectTypeOf<BlockedNeeds>().toEqualTypeOf<(typeof BLOCKED_NEEDS_VALUES)[number]>();
+  });
+
+  it('testPropertyParseBlockedReport (100 runs)', () => {
+    const idArb = fc
+      .tuple(fc.integer({ min: 1, max: 99999 }), fc.option(fc.constantFrom(...'abcdefghijklmnopqrstuvwxyz'), { nil: undefined }))
+      .map(([n, letter]) => `${n}${letter ?? ''}`);
+    const nonEmpty = fc.string({ minLength: 1, maxLength: 80 });
+    const reportArb = fc.record({
+      item: fc.option(idArb, { nil: undefined }),
+      question: fc.option(nonEmpty, { nil: undefined }),
+      reason_code: fc.option(nonEmpty, { nil: undefined }),
+      needs: fc.option(fc.constantFrom(...BLOCKED_NEEDS_VALUES), { nil: undefined }),
+      options: fc.option(fc.array(fc.string({ maxLength: 300 }), { maxLength: 15 }), { nil: undefined }),
+    });
+
+    fc.assert(
+      fc.property(reportArb, (report) => {
+        const parsed = parseBlockedReport(report);
+        expect(parsed).not.toBeNull();
+        if (parsed === null) return;
+        expect(parsed.item).toBe(report.item);
+        expect(parsed.question).toBe(report.question);
+        expect(parsed.reason_code).toBe(report.reason_code);
+        expect(parsed.needs).toBe(report.needs);
+        expect(parsed.released_at).toBeUndefined();
+
+        const expectedOptions = (report.options ?? [])
+          .filter((o) => o.length > 0)
+          .slice(0, BLOCKED_OPTIONS_MAX_COUNT)
+          .map((o) => Array.from(o).slice(0, BLOCKED_OPTION_MAX_LENGTH).join(''));
+        if (expectedOptions.length === 0) {
+          expect(parsed.options).toBeUndefined();
+        } else {
+          expect(parsed.options).toEqual(expectedOptions);
+        }
+      }),
+      { numRuns: 100 }
+    );
+
+    // Rejection clauses: a non-string option, a bad needs value, or a malformed non-empty item.
+    fc.assert(
+      fc.property(idArb, fc.integer(), (id, n) => {
+        expect(parseBlockedReport({ item: id, options: ['ok', n] })).toBeNull();
+        expect(parseBlockedReport({ item: id, needs: 'not-a-need' })).toBeNull();
+        expect(parseBlockedReport({ item: `${id} extra` })).toBeNull();
+      }),
+      { numRuns: 100 }
+    );
   });
 });

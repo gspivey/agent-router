@@ -2,6 +2,31 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import type { Logger } from './log.js';
+import type { BlockedNeeds } from './task-types.js';
+
+/** Session status and termination reason for a session that cannot finish its item. */
+export const BLOCKED_STATUS = 'blocked' as const;
+/** Entries kept from `blocked.options`. */
+export const BLOCKED_OPTIONS_MAX_COUNT = 10;
+/** Characters kept from each `blocked.options` entry. */
+export const BLOCKED_OPTION_MAX_LENGTH = 200;
+/** Runtime list behind the `BlockedNeeds` type; `parseBlockedReport` and the MCP enum both use it. */
+export const BLOCKED_NEEDS_VALUES = ['credential', 'decision', 'access', 'other'] as const satisfies readonly BlockedNeeds[];
+/** An item id: digits with an optional lowercase letter, such as `152` or `151a`. */
+export const ITEM_ID_PATTERN = /^\d+[a-z]?$/;
+
+/** The `blocked` object stored in `meta.json` for a blocked session. */
+export interface BlockedMeta {
+  item?: string;
+  reason_code?: string;
+  question?: string;
+  /** Short choices the person picks between. */
+  options?: string[];
+  /** Kind of help needed. */
+  needs?: BlockedNeeds;
+  /** Unix seconds; set by unhold. */
+  released_at?: number;
+}
 
 export interface StreamEntry {
   ts: string;
@@ -14,10 +39,13 @@ export interface SessionMeta {
   session_id: string;
   original_prompt: string;
   repo?: string;
-  status: 'active' | 'completed' | 'abandoned' | 'failed';
+  status: 'active' | 'completed' | 'abandoned' | 'failed' | 'blocked';
   created_at: number;
   completed_at: number | null;
+  /** Set when a session ends `blocked` (report_outcome). */
+  blocked?: BlockedMeta;
   termination_reason?:
+    | 'blocked'
     | 'timeout_inactivity'
     | 'timeout_max_lifetime'
     | 'completed'
@@ -96,8 +124,85 @@ export interface SessionFiles {
   writeWorktreeReapedAt(sessionId: string, timestamp: number): void;
 }
 
-const VALID_STATUSES = new Set(['active', 'completed', 'abandoned', 'failed']);
-const TERMINAL_STATUSES = new Set(['completed', 'abandoned', 'failed']);
+const VALID_STATUSES = new Set(['active', 'completed', 'abandoned', 'failed', BLOCKED_STATUS]);
+const TERMINAL_STATUSES = new Set(['completed', 'abandoned', 'failed', BLOCKED_STATUS]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isBlockedNeeds(value: unknown): value is BlockedNeeds {
+  return typeof value === 'string' && BLOCKED_NEEDS_VALUES.some((v) => v === value);
+}
+
+/** Non-empty string, or undefined for anything else (absent, empty, or not a string). */
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+/** Cut a string to `max` characters (code points), not UTF-16 units. */
+function cutToCharacters(value: string, max: number): string {
+  return Array.from(value).slice(0, max).join('');
+}
+
+/**
+ * Validate the `blocked` argument of a `report_outcome` call.
+ *
+ * Returns the stored BlockedMeta, or `null` when the report must be rejected. A `null` or
+ * `undefined` report yields `{}` (a run-wide hold once stored). A numeric `item` is read as its
+ * decimal string; an `item` that is present and not a valid id rejects the whole report.
+ * Empty `question`/`reason_code` and `null` `options`/`needs` are left out. Empty options are
+ * dropped before the BLOCKED_OPTIONS_MAX_COUNT cap, and each kept option is cut to
+ * BLOCKED_OPTION_MAX_LENGTH characters. `released_at` is never set here.
+ */
+export function parseBlockedReport(blocked: unknown): BlockedMeta | null {
+  if (blocked === undefined || blocked === null) return {};
+  if (!isPlainObject(blocked)) return null;
+
+  const out: BlockedMeta = {};
+
+  const rawItem = blocked['item'];
+  if (rawItem !== undefined && rawItem !== null) {
+    let item: string | undefined;
+    if (typeof rawItem === 'number') {
+      item = String(rawItem);
+    } else if (typeof rawItem === 'string') {
+      item = rawItem.length === 0 ? undefined : rawItem;
+    } else {
+      return null;
+    }
+    if (item !== undefined) {
+      if (!ITEM_ID_PATTERN.test(item)) return null;
+      out.item = item;
+    }
+  }
+
+  const question = nonEmptyString(blocked['question']);
+  if (question !== undefined) out.question = question;
+
+  const reasonCode = nonEmptyString(blocked['reason_code']);
+  if (reasonCode !== undefined) out.reason_code = reasonCode;
+
+  const rawOptions = blocked['options'];
+  if (rawOptions !== undefined && rawOptions !== null) {
+    if (!Array.isArray(rawOptions) || !rawOptions.every((o): o is string => typeof o === 'string')) {
+      return null;
+    }
+    const kept = rawOptions
+      .filter((o) => o.length > 0)
+      .slice(0, BLOCKED_OPTIONS_MAX_COUNT)
+      .map((o) => cutToCharacters(o, BLOCKED_OPTION_MAX_LENGTH));
+    if (kept.length > 0) out.options = kept;
+  }
+
+  const rawNeeds = blocked['needs'];
+  if (rawNeeds !== undefined && rawNeeds !== null) {
+    if (!isBlockedNeeds(rawNeeds)) return null;
+    out.needs = rawNeeds;
+  }
+
+  return out;
+}
 
 function isValidStatus(s: string): s is SessionMeta['status'] {
   return VALID_STATUSES.has(s);
