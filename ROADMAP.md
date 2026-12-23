@@ -168,16 +168,6 @@ running continuous run does not spawn the next item.
 
 ---
 
-### 162. Opencode event mapper and fake binary
-
-Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement tasks 1.1, 1.2. Waves 1 to 3 (`continuous-mode-papercuts-w1` to `w3`) merge first; they change the same runner and session files.
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · tasks 1.1, 1.2
-- [ ] Complete · PR: —
-
----
-
 ### 163. Opencode launch builder
 
 Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -419,6 +409,16 @@ then implement task 15.1. No code dependency on the earlier items; it follows it
 ---
 
 ## Completed
+
+### 162. Opencode event mapper and fake binary
+
+Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 1.1, 1.2. Waves 1 to 3 (`continuous-mode-papercuts-w1` to `w3`) merge first; they change the same runner and session files.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · tasks 1.1, 1.2
+- [x] Complete · PR: #235
+
+---
 
 ### 161. Fix the `cron_state` migration so an existing database gets `last_fired_at`
 
