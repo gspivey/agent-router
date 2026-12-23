@@ -96,14 +96,14 @@ Rules for every task:
     - Depends on: 6.2
     - _Requirements: 3.10_
 
-- [ ] 7. Pacing helpers and config (C6)
-  - [ ] 7.1 Add `src/pacing-gate.ts` (C6)
+- [x] 7. Pacing helpers and config (C6)
+  - [x] 7.1 Add `src/pacing-gate.ts` (C6)
     - Create `src/pacing-gate.ts` with the constants, types and the two functions of design C6. `loadPacingState` reads the file with `fs.readFileSync`, logs the four exact warnings of Requirements 5.7 to 5.10 through `log.warn(<message>, { path })`, and never throws. The test writes files in an `mkdtempSync` directory and asserts: a fresh valid file returns the state; a missing file, a file with invalid JSON, a file missing each of `t`, `pct_5h` and `pct_7d` (and with a string value), and a file with `t` 1801 seconds old, and a file with `t` 61 seconds in the future, each return `null` with the matching warning; `t` exactly 1800 seconds old is accepted, and a `t` one second in the future and a fractional `t` 0.4 seconds past `nowSec` each return the state as fresh, because `PACING_FUTURE_TOLERANCE_SECONDS` is 60; `isPacingBlocked` returns `blocked` for `pct_5h` 0.90 against 0.90, for `pct_7d` alone above its threshold, and `released` for `null` and for both below.
     - Creates: `src/pacing-gate.ts`, `test/tier1/pacing-gate.test.ts`
     - New names: `loadPacingState`, `isPacingBlocked`, `PacingState`, `PacingThresholds`, `PacingDecision`, `DEFAULT_PACING_THRESHOLD`, `PACING_FILE_MAX_AGE_SECONDS`, `PACING_FUTURE_TOLERANCE_SECONDS`
     - Depends on: none
     - _Requirements: 5.6, 5.7, 5.8, 5.9, 5.10, 5.11, 5.12, 5.13_
-  - [ ] 7.2 Parse the `pacing` block in `validateConfig` (C6)
+  - [x] 7.2 Parse the `pacing` block in `validateConfig` (C6)
     - In `src/config.ts`, add `PacingConfig` and the optional `AgentRouterConfig.pacing`, and parse the block after `roadmap` (`src/config.ts:616-631`) with the exact messages of Requirements 5.2 to 5.4, defaulting both thresholds to `DEFAULT_PACING_THRESHOLD` imported from `src/pacing-gate.ts`, and set `result.pacing` only when the block is present. Verify A7 first. The test file asserts: no block gives no `pacing` key; a block with only `pacingFilePath` gives both thresholds 0.9; explicit thresholds are kept; the block `1` or a missing or empty `pacingFilePath`, a threshold of 0, 1.1 or `"0.5"` each throw the matching message; and a config with a changed `pacing` is classified reloadable by `classifyConfigChange`.
     - Creates: `test/tier1/validate-config-pacing.test.ts`
     - New names: `PacingConfig`, `pacing`, `pacingFilePath`, `pauseAt5h`, `pauseAt7d`

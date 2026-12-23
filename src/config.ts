@@ -7,6 +7,14 @@ import type { NotifyOnSessionEndConfig } from './notify.js';
 import type { ReaperConfig } from './reaper.js';
 import type { ProjectConfig } from './projects.js';
 import { validateProjects } from './projects.js';
+import { DEFAULT_PACING_THRESHOLD } from './pacing-gate.js';
+
+/** Top-level `pacing` block: the pacing gate for continuous runs. */
+export interface PacingConfig {
+  pacingFilePath: string;
+  pauseAt5h: number;
+  pauseAt7d: number;
+}
 
 export interface SessionTimeoutConfig {
   inactivityMinutes: number;
@@ -78,6 +86,8 @@ export interface AgentRouterConfig {
   taskTranscript: TaskTranscriptConfig;
   /** ROADMAP intake-adapter scan cadence. */
   roadmap: RoadmapConfig;
+  /** Optional pacing gate for continuous runs. Absent when no `pacing` block. */
+  pacing?: PacingConfig;
   /**
    * Agent process isolation (opt-in, Linux-only). When true, agent
    * subprocesses are launched as the unprivileged `agentworker` user via sudo
@@ -650,6 +660,32 @@ export function validateConfig(config: unknown): AgentRouterConfig {
   }
   const roadmap: RoadmapConfig = { scanIntervalMinutes };
 
+  // pacing (optional; absent means the gate is off) — continuous-run pacing gate
+  let pacing: PacingConfig | undefined;
+  if (config['pacing'] !== undefined) {
+    const raw = config['pacing'];
+    if (!isRecord(raw)) {
+      throw new FatalError('Invalid "pacing": must be an object');
+    }
+    const pacingFilePath = raw['pacingFilePath'];
+    if (typeof pacingFilePath !== 'string' || pacingFilePath.length === 0) {
+      throw new FatalError('Invalid "pacing.pacingFilePath": must be a non-empty string');
+    }
+    const thresholds: { pauseAt5h: number; pauseAt7d: number } = {
+      pauseAt5h: DEFAULT_PACING_THRESHOLD,
+      pauseAt7d: DEFAULT_PACING_THRESHOLD,
+    };
+    for (const key of ['pauseAt5h', 'pauseAt7d'] as const) {
+      const val = raw[key];
+      if (val === undefined) continue;
+      if (typeof val !== 'number' || !(val > 0) || !(val <= 1)) {
+        throw new FatalError(`Invalid "pacing.${key}": must be a number above 0 and not above 1`);
+      }
+      thresholds[key] = val;
+    }
+    pacing = { pacingFilePath, ...thresholds };
+  }
+
   // useWorkerUid (optional, default false) — agent process isolation (FR-1, FR-2)
   let useWorkerUid: boolean | undefined;
   if (config['useWorkerUid'] !== undefined) {
@@ -906,6 +942,9 @@ export function validateConfig(config: unknown): AgentRouterConfig {
   }
   if (githubForwardAllowList !== undefined) {
     result.githubForwardAllowList = githubForwardAllowList;
+  }
+  if (pacing !== undefined) {
+    result.pacing = pacing;
   }
   return result;
 }
