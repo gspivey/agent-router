@@ -408,6 +408,176 @@ then implement task 15.1. No code dependency on the earlier items; it follows it
 
 ---
 
+### 187. Blocked status, meta and guards
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 1.1, 1.2. Depends on items 151a and 151b (merged): this builds on their `getConfig`, `startRun` and retry paths. Wave 1 (items 172 to 186) is already queued before it.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 1.1, 1.2
+- [ ] Complete · PR: —
+
+---
+
+### 188. Block operation
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 2.1, 2.2. Depends on item 187 (the `blocked` status and meta).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 2.1, 2.2
+- [ ] Complete · PR: —
+
+---
+
+### 189. Session outcome sink
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 3.1, 3.2. Depends on item 187 (`parseBlockedReport`) and item 188 (`blockSession`).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 3.1, 3.2
+- [ ] Complete · PR: —
+
+---
+
+### 190. Blocked surfaces
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 4.1, 4.2. Depends on item 187 (the `blocked` status).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 4.1, 4.2
+- [ ] Complete · PR: —
+
+---
+
+### 191. Check watchdog probes and resolver
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 5.1, 5.2. No code dependency on the earlier items; it follows item 190 in build order.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 5.1, 5.2
+- [ ] Complete · PR: —
+
+---
+
+### 192. Check watchdog poll and health
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 6.1, 6.2. Depends on item 191 (probe methods and `resolveCiSignal`).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 6.1, 6.2
+- [ ] Complete · PR: —
+
+---
+
+### 193. Check watchdog CI-start nudge
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 7.1, 7.2. Depends on item 192 (the fallback in `poll` and `getCiHealth`).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 7.1, 7.2
+- [ ] Complete · PR: —
+
+---
+
+### 194. ROADMAP item parser
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 8.1. No code dependency on the earlier items; it follows item 193 in build order.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 8.1
+- [ ] Complete · PR: —
+
+---
+
+### 195. Item meta, prompt and item mismatch
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 9.1. Depends on item 194 (item ids in `parseRoadmap`) and item 189 (the outcome sink).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 9.1
+- [ ] Complete · PR: —
+
+---
+
+### 196. Runner item selection
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 10.1. Depends on item 195 (`meta.item` and the prompt line).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 10.1
+- [ ] Complete · PR: —
+
+---
+
+### 197. One-shot item selection
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 11.1. Depends on item 195 (`meta.item` and the prompt line).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 11.1
+- [ ] Complete · PR: —
+
+---
+
+### 198. Hold derivation and release writer
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 12.1, 12.2. Depends on item 195 (`meta.item`).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 12.1, 12.2
+- [ ] Complete · PR: —
+
+---
+
+### 199. `unhold` operation and command
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 13.1. Depends on item 198 (hold derivation and the release writer).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 13.1
+- [ ] Complete · PR: —
+
+---
+
+### 200. Runner holds
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 14.1. Depends on items 196 (runner item selection) and 198 (hold derivation).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 14.1
+- [ ] Complete · PR: —
+
+---
+
+### 201. Blocked end in the runner
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 15.1. Depends on item 200 (hold-aware runner selection).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 15.1
+- [ ] Complete · PR: —
+
+---
+
+### 202. One-shot holds
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 16.1. Depends on items 197 (one-shot item selection) and 198 (hold derivation).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 16.1
+- [ ] Complete · PR: —
+
+---
+
+### 203. Blocked-hold prune warnings
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 17.1. Depends on item 187 (the `blocked` meta); it follows item 202 in build order.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 17.1
+- [ ] Complete · PR: —
+
+---
+
 ## Completed
 
 ### 162. Opencode event mapper and fake binary
