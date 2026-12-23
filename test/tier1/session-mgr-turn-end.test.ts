@@ -16,6 +16,7 @@ import * as os from 'node:os';
 import {
   createSessionManager,
   turnEndCloseReason,
+  TURN_END_GITHUB_ERROR_MAX_RETRIES,
   type SessionManager,
   type SessionHandle,
 } from '../../src/session-mgr.js';
@@ -191,6 +192,7 @@ async function startSession(
     endTurnDuringStart?: boolean;
     gracePeriodSeconds?: number;
     verify?: VerifySessionFn;
+    verifyDeadlineMs?: number;
   } = {},
 ): Promise<Setup> {
   const fake = fakeAcp(options);
@@ -206,6 +208,7 @@ async function startSession(
       ...(turnEndCloseMinutes !== undefined ? { turnEndCloseMinutes } : {}),
     },
     ...(options.verify !== undefined ? { verify: options.verify } : {}),
+    ...(options.verifyDeadlineMs !== undefined ? { verifyDeadlineMs: options.verifyDeadlineMs } : {}),
   });
   const handle = await mgr.createSession('do the task');
   await settle();
@@ -806,7 +809,7 @@ describe('the close timer fires and closes the session (papercuts W1 task 5.1, R
     fake.push(chunk('Task complete'));
     fake.endTurn('end_turn');
     await settle();
-    const inactivityBefore = armedHandles(FIVE_MIN_MS).length;
+    const closeBefore = armedHandles(SIX_MIN_MS).length;
 
     // The fire rejects inside the handler: it must be logged, not left unhandled.
     await vi.advanceTimersByTimeAsync(SIX_MIN_MS);
@@ -814,8 +817,153 @@ describe('the close timer fires and closes the session (papercuts W1 task 5.1, R
 
     expect(logError).toHaveBeenCalled();
     expect(mgr.getActiveSession(handle.sessionId)).not.toBeNull();
-    // The suspended inactivity timer resumes: a new five-minute timer is armed after the fire.
+    // Papercuts W1 task 7.1: a `GitHub verification failed` rejection counts as github_error, so the
+    // close timer is re-armed with its original six-minute duration (not the inactivity resume).
+    expect(armedHandles(SIX_MIN_MS).length).toBe(closeBefore + 1);
+  });
+});
+
+describe('the close timer handles retryable verify outcomes at fire time (papercuts W1 task 7.1, Requirements 1.12, 1.13, 1.16, 1.18)', () => {
+  const FIVE_MIN_MS = 5 * 60_000;
+  const OPEN_PR: VerifyResult = { verified: false, reason: 'prs_still_open', open_prs: [{ repo: 'o/r', pr_number: 1 }] };
+  const GITHUB_ERROR: VerifyResult = { verified: false, reason: 'github_error', error: 'boom' };
+
+  it('testFireTimeOpenPRResumesInactivityTimer', async () => {
+    const verify: VerifySessionFn = () => Promise.resolve({ ...OPEN_PR });
+    const { mgr, fake, handle } = await startSession(6, 5, { verify });
+    const complete = vi.spyOn(mgr, 'completeSession');
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+    const inactivityBefore = armedHandles(FIVE_MIN_MS).length;
+    const closeBefore = armedHandles(SIX_MIN_MS).length;
+
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS);
+    await settle();
+
+    // Not closed, the close timer is cancelled (not re-armed), and the inactivity timer resumes.
+    expect(complete).not.toHaveBeenCalled();
+    expect(mgr.getActiveSession(handle.sessionId)).not.toBeNull();
+    expect(armedHandles(SIX_MIN_MS).length).toBe(closeBefore);
     expect(armedHandles(FIVE_MIN_MS).length).toBeGreaterThan(inactivityBefore);
+  });
+
+  it('testFireTimeOpenPRsErrorResumesInactivityTimer', async () => {
+    // The fire's own verify reports no_prs, so the handler calls completeSession; that call's
+    // verify reports an open PR, so completeSession throws OpenPRsError.
+    let calls = 0;
+    const verify: VerifySessionFn = () => {
+      calls += 1;
+      return Promise.resolve(calls === 1 ? { verified: false, reason: 'no_prs' } : { ...OPEN_PR });
+    };
+    const { mgr, fake, handle } = await startSession(6, 5, { verify });
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+    const inactivityBefore = armedHandles(FIVE_MIN_MS).length;
+    const closeBefore = armedHandles(SIX_MIN_MS).length;
+
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS);
+    await settle();
+
+    expect(mgr.getActiveSession(handle.sessionId)).not.toBeNull();
+    expect(armedHandles(SIX_MIN_MS).length).toBe(closeBefore);
+    expect(armedHandles(FIVE_MIN_MS).length).toBeGreaterThan(inactivityBefore);
+  });
+
+  it('testFireTimeGithubErrorRearmsTimer', async () => {
+    const verify: VerifySessionFn = () => Promise.resolve({ ...GITHUB_ERROR });
+    const { mgr, fake, handle } = await startSession(6, 5, { verify });
+    const complete = vi.spyOn(mgr, 'completeSession');
+    const logWarn = vi.spyOn(log, 'warn');
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+    const inactivityBefore = armedHandles(FIVE_MIN_MS).length;
+    const closeBefore = armedHandles(SIX_MIN_MS).length;
+
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS);
+    await settle();
+
+    // The error is logged, the session is not closed, and the close timer is re-armed with the
+    // original six-minute duration while the inactivity timer stays suspended.
+    expect(logWarn).toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+    expect(mgr.getActiveSession(handle.sessionId)).not.toBeNull();
+    expect(armedHandles(SIX_MIN_MS).length).toBe(closeBefore + 1);
+    expect(armedHandles(FIVE_MIN_MS).length).toBe(inactivityBefore);
+  });
+
+  it('testFireTimeGithubErrorResumesInactivityAfterLimit', async () => {
+    let calls = 0;
+    const verify: VerifySessionFn = () => {
+      calls += 1;
+      return Promise.resolve({ ...GITHUB_ERROR });
+    };
+    const { mgr, fake, handle } = await startSession(6, 5, { verify });
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+    const inactivityBefore = armedHandles(FIVE_MIN_MS).length;
+    const closeBefore = armedHandles(SIX_MIN_MS).length;
+
+    // Four fires: three re-arms, then the fourth error reaches the limit.
+    for (let fire = 0; fire < TURN_END_GITHUB_ERROR_MAX_RETRIES + 1; fire += 1) {
+      await vi.advanceTimersByTimeAsync(SIX_MIN_MS);
+      await settle();
+    }
+
+    expect(calls).toBe(TURN_END_GITHUB_ERROR_MAX_RETRIES + 1);
+    expect(mgr.getActiveSession(handle.sessionId)).not.toBeNull();
+    // Each fire-time re-arm is one new six-minute timer; the limit's fire arms none.
+    expect(armedHandles(SIX_MIN_MS).length).toBe(closeBefore + TURN_END_GITHUB_ERROR_MAX_RETRIES);
+    expect(armedHandles(FIVE_MIN_MS).length).toBeGreaterThan(inactivityBefore);
+  });
+
+  it('testGithubErrorRetryCountResets', async () => {
+    const verify: VerifySessionFn = () => Promise.resolve({ ...GITHUB_ERROR });
+    const { mgr, fake, handle } = await startSession(6, 5, { verify });
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+    // Use up the retries: three re-arms.
+    for (let fire = 0; fire < TURN_END_GITHUB_ERROR_MAX_RETRIES; fire += 1) {
+      await vi.advanceTimersByTimeAsync(SIX_MIN_MS);
+      await settle();
+    }
+
+    // A real agent event cancels the re-armed timer, which resets the consecutive-retry count.
+    fake.push(chunk('More work'));
+    fake.endTurn('end_turn');
+    await settle();
+    const inactivityBefore = armedHandles(FIVE_MIN_MS).length;
+    const closeBefore = armedHandles(SIX_MIN_MS).length;
+
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS);
+    await settle();
+
+    // Without the reset this error would be the fourth and would resume inactivity instead.
+    expect(mgr.getActiveSession(handle.sessionId)).not.toBeNull();
+    expect(armedHandles(SIX_MIN_MS).length).toBe(closeBefore + 1);
+    expect(armedHandles(FIVE_MIN_MS).length).toBe(inactivityBefore);
+  });
+
+  it('testVerifyDeadlineCountsAsGithubError', async () => {
+    // A verify that never settles: the race against verifyDeadlineMs resolves as github_error.
+    const verify: VerifySessionFn = () => new Promise<VerifyResult>(() => undefined);
+    const { mgr, fake, handle } = await startSession(6, 5, { verify, verifyDeadlineMs: 1_000 });
+    const complete = vi.spyOn(mgr, 'completeSession');
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+    const closeBefore = armedHandles(SIX_MIN_MS).length;
+
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS + 1_000);
+    await settle();
+
+    expect(complete).not.toHaveBeenCalled();
+    expect(mgr.getActiveSession(handle.sessionId)).not.toBeNull();
+    expect(armedHandles(SIX_MIN_MS).length).toBe(closeBefore + 1);
   });
 });
 
