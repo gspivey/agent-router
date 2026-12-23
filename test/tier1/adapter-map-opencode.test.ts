@@ -6,7 +6,7 @@ import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildAdapterMap } from '../../src/adapter-map.js';
+import { buildAdapterMap, refuseWorkerUid, resolveAdapterByName } from '../../src/adapter-map.js';
 import type { AgentAdapter } from '../../src/agent-adapter.js';
 import type { RepoConfig } from '../../src/config.js';
 import { createLogger } from '../../src/log.js';
@@ -91,5 +91,103 @@ describe('buildAdapterMap with an opencode repo', () => {
       ).resolves.toBeUndefined();
       await expect(adapter.uninstallHooks({ sessionId: 's' })).resolves.toBeUndefined();
     });
+  });
+});
+
+function namedAdapter(name: string): AgentAdapter {
+  return {
+    name,
+    capabilities: () => ({ events: [], perToolMatching: false }),
+    spawn: () => {
+      throw new Error(`${name} adapter is not spawned in this test`);
+    },
+    installHooks: async () => {},
+    uninstallHooks: async () => {},
+  };
+}
+
+/** A logger that records every emitted line, so warnings and errors can be asserted. */
+function recordingLog(): { log: Logger; lines: string[] } {
+  const lines: string[] = [];
+  return { log: createLogger({ level: 'debug', output: (line) => { lines.push(line); } }), lines };
+}
+
+describe('resolveAdapterByName (task 6.2, Requirements 4.6-4.7)', () => {
+  const kiroDefault = namedAdapter('kiro');
+
+  it('returns the repo adapter when its name matches', () => {
+    const repoOpencode = namedAdapter('opencode');
+    const { log } = recordingLog();
+    expect(resolveAdapterByName('opencode', repoOpencode, kiroDefault, log, 's1')).toBe(repoOpencode);
+  });
+
+  it('returns the default adapter for kiro', () => {
+    const { log } = recordingLog();
+    expect(resolveAdapterByName('kiro', undefined, kiroDefault, log, 's1')).toBe(kiroDefault);
+    expect(resolveAdapterByName('kiro', namedAdapter('claude-code'), kiroDefault, log, 's1')).toBe(kiroDefault);
+  });
+
+  it('rebuilds claude-code with the default model and logs the warning with the session id', () => {
+    const { log, lines } = recordingLog();
+    const adapter = resolveAdapterByName('claude-code', undefined, kiroDefault, log, 'sess-cc');
+    expect(adapter.name).toBe('claude-code');
+    const warning = lines.find((l) => l.includes('resumed claude-code session rebuilt with the default model'));
+    expect(warning).toBeDefined();
+    expect(warning).toContain('sess-cc');
+  });
+
+  it('rebuilds claude-code without the warning when the repo entry is already claude-code', () => {
+    const { log, lines } = recordingLog();
+    const adapter = resolveAdapterByName('claude-code', namedAdapter('claude-code'), kiroDefault, log, 'sess-cc');
+    expect(adapter.name).toBe('claude-code');
+    expect(lines.some((l) => l.includes('rebuilt with the default model'))).toBe(false);
+  });
+
+  it('throws when opencode is no longer selected by the repo', () => {
+    const { log } = recordingLog();
+    expect(() => resolveAdapterByName('opencode', undefined, kiroDefault, log, 's1')).toThrow(
+      'adapter "opencode" cannot be rebuilt',
+    );
+    expect(() => resolveAdapterByName('opencode', namedAdapter('kiro'), kiroDefault, log, 's1')).toThrow(
+      'adapter "opencode" cannot be rebuilt',
+    );
+  });
+
+  it('throws for an unknown adapter name', () => {
+    const { log } = recordingLog();
+    expect(() => resolveAdapterByName('mystery', undefined, kiroDefault, log, 's1')).toThrow(
+      'adapter "mystery" cannot be rebuilt',
+    );
+  });
+});
+
+describe('refuseWorkerUid (task 6.3, Requirement 3.10)', () => {
+  it('refuses an opencode adapter under useWorkerUid, logging an error', () => {
+    const { log, lines } = recordingLog();
+    expect(() => refuseWorkerUid(namedAdapter('opencode'), true, 'org/local', log)).toThrow(
+      'useWorkerUid not supported for opencode adapter',
+    );
+    const error = lines.find((l) => l.includes('useWorkerUid not supported for opencode adapter'));
+    expect(error).toBeDefined();
+    expect(error).toContain('org/local');
+  });
+
+  it('keeps the existing refusal for a claude-code adapter under useWorkerUid', () => {
+    const { log } = recordingLog();
+    expect(() => refuseWorkerUid(namedAdapter('claude-code'), true, 'org/claude', log)).toThrow(
+      'useWorkerUid not supported for claude-code adapter',
+    );
+  });
+
+  it('allows any adapter when useWorkerUid is false', () => {
+    const { log } = recordingLog();
+    expect(() => refuseWorkerUid(namedAdapter('opencode'), false, 'org/local', log)).not.toThrow();
+    expect(() => refuseWorkerUid(namedAdapter('claude-code'), false, 'org/claude', log)).not.toThrow();
+    expect(() => refuseWorkerUid(namedAdapter('kiro'), false, undefined, log)).not.toThrow();
+  });
+
+  it('allows a kiro adapter under useWorkerUid', () => {
+    const { log } = recordingLog();
+    expect(() => refuseWorkerUid(namedAdapter('kiro'), true, undefined, log)).not.toThrow();
   });
 });
