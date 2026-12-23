@@ -14,6 +14,7 @@ import * as fs from 'node:fs';
 import type { Logger } from './log.js';
 import type { AgentRouterConfig, CronConfig, RepoConfig } from './config.js';
 import type { SessionManager } from './session-mgr.js';
+import { AGENT_END_REASON_TURN_END } from './session-mgr.js';
 import type { GitHubClient } from './github.js';
 import { GitHubApiError } from './github.js';
 import { parseRoadmap, findNextTask } from './roadmap.js';
@@ -54,6 +55,15 @@ const RETRYABLE_TERMINATIONS: ReadonlySet<string> = new Set([
   'timeout_inactivity',
   'timeout_max_lifetime',
 ]);
+
+/**
+ * Pure: whether the runner retries a session that ended with this reason. The exact
+ * timeout reasons are retryable, and so is a turn-end close, whose reason is
+ * `ended_without_report: <detail>` and so is matched by prefix (requirement 1.10).
+ */
+export function isRetryableTermination(reason: string): boolean {
+  return RETRYABLE_TERMINATIONS.has(reason) || reason.startsWith(AGENT_END_REASON_TURN_END);
+}
 
 /**
  * Pure: delay before the retry that follows the given number of consecutive
@@ -497,7 +507,7 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       }
 
       // Non-merged, non-timeout termination — stop the chain
-      if (!RETRYABLE_TERMINATIONS.has(reason)) {
+      if (!isRetryableTermination(reason)) {
         _stopRun(repo, 'item_failed');
         return;
       }

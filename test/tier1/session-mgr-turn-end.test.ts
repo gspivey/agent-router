@@ -25,6 +25,7 @@ import { initDatabase, type Database } from '../../src/db.js';
 import { createLogger, type Logger } from '../../src/log.js';
 import type { ACPClient, ACPNotification } from '../../src/acp.js';
 import type { VerifyResult, VerifySessionFn } from '../../src/verify-session.js';
+import { isRetryableTermination } from '../../src/continuous-runner.js';
 
 const SIX_MIN_MS = 6 * 60_000;
 const FORTY_FIVE_MIN_MS = 45 * 60_000;
@@ -1128,5 +1129,27 @@ describe('the close timer handles terminal verify outcomes at fire time (papercu
 
     expect(complete).not.toHaveBeenCalled();
     expect(mgr.getActiveSession(handle.sessionId)).toBeNull();
+  });
+});
+
+describe('the reference scenario closes a turn-ended session (papercuts W1 task 8.2, Requirements 1.9, 1.10)', () => {
+  it('testReferenceScenarioTurnEndClose', async () => {
+    // Reference scenario: the session starts, the agent finishes its turn with stopReason
+    // "end_turn" and final message "Task complete", no prompt is injected, turnEndCloseMinutes is 6.
+    const { mgr, fake, handle } = await startSession(6);
+    const complete = vi.spyOn(mgr, 'completeSession');
+    fake.push(chunk('Task complete'));
+    fake.endTurn('end_turn');
+    await settle();
+    expect(fake.sent).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(SIX_MIN_MS - 1);
+    expect(complete).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(complete).toHaveBeenCalledWith(handle.sessionId, 'ended_without_report: Task complete');
+    // The continuous runner retries that end like a timeout (Requirement 1.10).
+    expect(isRetryableTermination('ended_without_report: Task complete')).toBe(true);
   });
 });
