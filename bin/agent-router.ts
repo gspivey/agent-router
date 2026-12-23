@@ -301,10 +301,13 @@ async function cmdPrompt(args: string[]): Promise<void> {
       // Never resolves — we exit via SIGINT or session end
     });
   } else if (sessionId !== undefined) {
-    // Inject prompt into existing session
+    // Inject prompt into existing session. Resolve a short prefix to the full
+    // id first (exits the process on zero or ambiguous match), as tail and
+    // terminate do.
+    const resolvedSessionId = resolveSessionPrefix(sessionId);
     const result = await sendToDaemon(socketPath, {
       op: 'inject_prompt',
-      session_id: sessionId,
+      session_id: resolvedSessionId,
       prompt: promptText,
     });
 
