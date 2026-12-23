@@ -80,7 +80,7 @@ Rules for every task:
     - _Requirements: 1.8, 1.14, 1.16, 1.17_
 
 - [ ] 7. Handle `prs_still_open`, `github_error` and the `completeSession` throws at fire time (C1)
-  - [ ] 7.1 Handle the retryable `verify` outcomes and the throws (C1)
+  - [x] 7.1 Handle the retryable `verify` outcomes and the throws (C1)
     - Race the `verify` call against `verifyDeadlineMs` as the watchdog does (`src/session-mgr.ts:844-850`); a timeout counts as `github_error`. IF the result is `prs_still_open` THEN cancel the close timer and resume the suspended `Inactivity_Timer` without closing the session; IF the result is `github_error` THEN log the error and re-arm the timer, with the original duration, for no more than `TURN_END_GITHUB_ERROR_MAX_RETRIES` (3) consecutive retries (the count resets when a real agent event cancels the timer or when `verify` returns another result), and when the retry count reaches the limit resume the `Inactivity_Timer` instead of re-arming again; never close silently. Refine the `.catch` that tasks 5.1 and 6.1 put on `completeSession` for the two throws at `src/session-mgr.ts:1442`-`1446`: an `OpenPRsError` is handled like `prs_still_open`, and `GitHub verification failed` like `github_error`, so it counts toward the retry limit; every other rejection keeps the default of task 5.1.
     - Tests: `test/tier1/session-mgr-turn-end.test.ts`: `testFireTimeOpenPRResumesInactivityTimer`, `testFireTimeOpenPRsErrorResumesInactivityTimer`, `testFireTimeGithubErrorRearmsTimer`, `testFireTimeGithubErrorResumesInactivityAfterLimit`, `testGithubErrorRetryCountResets`, `testVerifyDeadlineCountsAsGithubError`
     - New names: `TURN_END_GITHUB_ERROR_MAX_RETRIES`

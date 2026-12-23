@@ -33,16 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 178. Handle `prs_still_open`, `github_error` and the `completeSession` throws at fire time
-
-Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement task 7.1. Depends on item 177 (the terminal `verify` outcomes).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 7.1
-- [ ] Complete · PR: —
-
----
-
 ### 179. Retry turn-end closes in the runner and verify the scenario
 
 Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -424,6 +414,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 178. Handle `prs_still_open`, `github_error` and the `completeSession` throws at fire time
+
+Read `.kiro/specs/continuous-mode-papercuts-w1/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 7.1. Depends on item 177 (the terminal `verify` outcomes).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w1/` · task 7.1
+- [x] Complete · PR: #256
+
+---
 
 ### 177. Handle `verified`, `unknown_session` and an unwired `verify` at fire time
 

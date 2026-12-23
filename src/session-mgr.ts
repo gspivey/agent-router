@@ -469,6 +469,15 @@ export const TURN_END_WAIT_MESSAGE_REGEX =
 /** `sessionTimeout.turnEndCloseMinutes` value that disables the close timer (C1). */
 export const TURN_END_CLOSE_DISABLED = 0;
 
+/**
+ * Consecutive fire-time re-arms the close timer allows after `verify` reports `github_error`
+ * before the inactivity timer resumes instead (papercuts W1 task 7.1, requirement 1.13).
+ */
+export const TURN_END_GITHUB_ERROR_MAX_RETRIES = 3;
+
+/** Message prefix of the `completeSession` rejection for a `github_error` verify (papercuts W1 task 7.1). */
+const GITHUB_VERIFICATION_FAILED_PREFIX = 'GitHub verification failed: ';
+
 /** Final messages that say the agent hit a usage limit: the session is never closed on them (C1). */
 export const TURN_END_LIMIT_MESSAGE_REGEX = /hit your .{0,20}limit|usage limit|rate.?limit/i;
 
@@ -511,6 +520,11 @@ export interface TurnEndCloseTimerState {
    * first Turn_End or agent message reads meta.json; never defaulted to "no open PR".
    */
   hasOpenPR?: boolean;
+  /**
+   * Consecutive fire-time re-arms after `github_error`. Reset when a real agent event cancels the
+   * timer or when `verify` returns any other result (papercuts W1 task 7.1, requirement 1.16).
+   */
+  githubErrorRetries: number;
 }
 
 /** The notification categories the turn-end, resend and quiet-time logic depend on (C1). */
@@ -1223,6 +1237,7 @@ export function createSessionManager(deps: {
       isActive: false,
       scheduledFiresAt: 0,
       quotaExceeded: false,
+      githubErrorRetries: 0,
     };
     return state.turnEndClose;
   }
@@ -1285,7 +1300,7 @@ export function createSessionManager(deps: {
       setCompleting(sessionId, true);
       let result: VerifyResult;
       try {
-        result = await verify(sessionId);
+        result = await verifyWithDeadline(verify, sessionId);
       } catch (err: unknown) {
         setCompleting(sessionId, false);
         const msg = err instanceof Error ? err.message : String(err);
@@ -1306,6 +1321,11 @@ export function createSessionManager(deps: {
         return;
       }
 
+      if (!result.verified && result.reason === 'github_error') {
+        retryAfterGithubError(sessionId, result.error);
+        return;
+      }
+      clearGithubErrorRetries(sessionId);
       if (result.verified) {
         if (result.termination_reason === 'merged') {
           // The verifier's own callback returned early while `completing` was set, so the
@@ -1323,14 +1343,69 @@ export function createSessionManager(deps: {
           completeAfterTurnEnd(sessionId, reason);
           return;
         case 'unknown_session':
-          resumeInactivityTimer(sessionId);
-          return;
         case 'prs_still_open':
-        case 'github_error':
           resumeInactivityTimer(sessionId);
           return;
       }
     })();
+  }
+
+  /**
+   * `verify` raced against verifyDeadlineMs, as the inactivity watchdog races it (papercuts W1
+   * task 7.1, requirement 1.16). A deadline expiry resolves as a `github_error` result, so it is
+   * retried like any other GitHub error. A rejection of `verify` propagates to the caller.
+   */
+  async function verifyWithDeadline(verifyFn: VerifySessionFn, sessionId: string): Promise<VerifyResult> {
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<VerifyResult>((resolve) => {
+      deadlineTimer = setTimeout(() => {
+        resolve({ verified: false, reason: 'github_error', error: `verify timed out after ${verifyDeadlineMs}ms` });
+      }, verifyDeadlineMs);
+    });
+    try {
+      return await Promise.race([verifyFn(sessionId), deadline]);
+    } finally {
+      clearTimeout(deadlineTimer);
+    }
+  }
+
+  /**
+   * A `github_error` outcome of the close timer (papercuts W1 task 7.1, requirement 1.13): log it,
+   * then re-arm the close timer with its original duration, or resume the inactivity timer once
+   * TURN_END_GITHUB_ERROR_MAX_RETRIES consecutive retries are used. It never closes the session.
+   * A session that is gone, or that has a prompt pending, is left as it is.
+   */
+  function retryAfterGithubError(sessionId: string, error: string): void {
+    const handle = registry.get(sessionId);
+    if (handle === undefined) return;
+    if (handle.turnQueue.pending() > 0) {
+      resumeInactivityTimer(sessionId);
+      return;
+    }
+    const close = turnEndCloseOf(sessionId);
+    if (close.githubErrorRetries >= TURN_END_GITHUB_ERROR_MAX_RETRIES) {
+      log.warn('turn-end close: GitHub error retry limit reached, resuming inactivity timer', {
+        sessionId,
+        error,
+        maxRetries: TURN_END_GITHUB_ERROR_MAX_RETRIES,
+      });
+      resumeInactivityTimer(sessionId);
+      return;
+    }
+    close.githubErrorRetries += 1;
+    log.warn('turn-end close: GitHub error, re-arming close timer', {
+      sessionId,
+      error,
+      retry: close.githubErrorRetries,
+      maxRetries: TURN_END_GITHUB_ERROR_MAX_RETRIES,
+    });
+    resetTurnEndCloseTimer(sessionId, close.finalMessage);
+  }
+
+  /** Clear the consecutive github_error retry count of a session, if it has state. */
+  function clearGithubErrorRetries(sessionId: string): void {
+    const close = sessionStates.get(sessionId)?.turnEndClose;
+    if (close !== undefined) close.githubErrorRetries = 0;
   }
 
   /**
@@ -1342,6 +1417,19 @@ export function createSessionManager(deps: {
     manager.completeSession(sessionId, reason).catch((err: unknown) => {
       const msg = err instanceof Error ? err.message : String(err);
       log.error('turn-end close: completeSession failed', { sessionId, error: msg });
+      // Requirement 1.12: an open PR is `prs_still_open` — cancel the close, resume inactivity.
+      if (err instanceof OpenPRsError) {
+        clearGithubErrorRetries(sessionId);
+        disarmTurnEndCloseTimer(sessionId);
+        resumeInactivityTimer(sessionId);
+        return;
+      }
+      // Requirement 1.13: a GitHub verification failure is `github_error` and counts toward the limit.
+      if (msg.startsWith(GITHUB_VERIFICATION_FAILED_PREFIX)) {
+        retryAfterGithubError(sessionId, msg.slice(GITHUB_VERIFICATION_FAILED_PREFIX.length));
+        return;
+      }
+      // Requirement 1.18: any other rejection cancels the close and resumes inactivity.
       disarmTurnEndCloseTimer(sessionId);
       resumeInactivityTimer(sessionId);
     });
@@ -1385,6 +1473,8 @@ export function createSessionManager(deps: {
    * (design C1: resumed when the close timer is cancelled). The accumulated final message is kept.
    */
   function cancelTurnEndCloseTimer(sessionId: string): void {
+    // A real event ends any run of github_error retries (requirement 1.16), armed or not.
+    clearGithubErrorRetries(sessionId);
     if (!disarmTurnEndCloseTimer(sessionId)) return;
     const acp = acpOf(sessionId);
     if (acp !== undefined) resetInactivityTimer(sessionId, acp);
@@ -2038,7 +2128,7 @@ export function createSessionManager(deps: {
         } else if (result.reason === 'prs_still_open') {
           throw new OpenPRsError(result.open_prs);
         } else if (result.reason === 'github_error') {
-          throw new Error(`GitHub verification failed: ${result.error}`);
+          throw new Error(`${GITHUB_VERIFICATION_FAILED_PREFIX}${result.error}`);
         }
         // no_prs / already_verified / unknown_session → fall through
       }
