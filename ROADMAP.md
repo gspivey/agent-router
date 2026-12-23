@@ -168,39 +168,103 @@ running continuous run does not spawn the next item.
 
 ---
 
-### 157. Opencode ACP client
+### 162. Opencode event mapper and fake binary
 
-New file `src/adapters/opencode.ts` implementing all `ACPClient` members from `src/acp.ts` over one `opencode run --format json` per prompt. The adapter factory takes `model` and `gateCommand` as dependencies. On the first prompt per logical session, spawns a new process gated through `gateCommand` (e.g. `qwen_gate.sh`); on subsequent prompts, resumes with `--session <id>`. Every JSON event line from stdout has a top-level `sessionID` for continuation. While no JSON event has arrived (the gate lock is held), emit a heartbeat notification every N seconds so the inactivity timer resets. Provide a **fake opencode binary** for Tier 1/Tier 2 testing. Routing is per-repo only (the agent picks the item). Tier 1: adapter factory, fake binary. Tier 2: spawn with correct args, fake binary parses JSON events.
+Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 1.1, 1.2. Waves 1 to 3 (`continuous-mode-papercuts-w1` to `w3`) merge first; they change the same runner and session files.
 
-- Spec: `BACKLOG.md § P2.73`
-- Held: spec review round 3 pending (not queued)
-
----
-
-### 158. Opencode repo config + MCP config + permissions
-
-Depends on 157. The opencode adapter needs explicit repo-level config (`type: 'opencode'`, `model` reused from existing `RepoAdapterConfig`, new required field `gateCommand: string`). `src/config.ts` extends `RepoAdapterConfig.type` to include `'opencode'` and adds `gateCommand`; validation rejects opencode without `model` or `gateCommand`. `src/index.ts` `buildAdapterMap` gets an opencode branch (mirrors the claude-code branch, including refusal under `useWorkerUid` since opencode has no sudo uid-drop path). `src/adapters/opencode.ts` translates each `McpServerEntry` (with `command`, `args`, `env: Array<{name,value}>`) into `OPENCODE_CONFIG_CONTENT` as a JSON string with the top-level `mcp` key: `{"mcp":{"<name>":{"type":"local","command":[executable,...args],"environment":{…},"enabled":true}},"permission":{...}}` — the `env` array becomes the `environment` object; `command`+`args` combine into the `command` array. Permission design: the adapter sets `permission` in `OPENCODE_CONFIG_CONTENT` with allow for read, edit, glob, grep, list, bash, todowrite, external_directory and deny for question, task, webfetch, websearch, doom_loop; nothing is left as `ask`; never pass `--auto`. Tier 1: config validation and a snapshot of `OPENCODE_CONFIG_CONTENT` including `permission`. Tier 2: a repo configured for opencode spawns the fake binary with model, gate and config env. The model has a 65K-token context, so this adapter is for small items only.
-
-- Spec: `BACKLOG.md § P2.74`
-- Held: spec review round 3 pending (not queued)
+- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · tasks 1.1, 1.2
+- [ ] Complete · PR: —
 
 ---
 
-### 159. Opencode adapter in session metadata + restart resume
+### 163. Opencode launch builder
 
-Depends on 150 and 158. `src/session-mgr.ts` `acpSpawner(sessionId, repo, isolation, adapterName?)` — a new optional `adapterName` parameter. `meta.adapter` written at session creation. On daemon restart, resume reads `meta.adapter` from session metadata and passes it to `acpSpawner` so a config change does not switch a session's adapter. Tier 1 and Tier 2 to match.
+Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 2.1. Depends on item 162 (same `src/adapters/` directory; shares no code with it).
 
-- Spec: `BACKLOG.md § P2.75`
-- Held: spec review round 3 pending (not queued)
+- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · task 2.1
+- [ ] Complete · PR: —
 
 ---
 
-### 160. Pacing-aware spawning gate
+### 164. Opencode client core: session setup, notifications and `sendPrompt`
 
-Depends on 151, 155, 157, 158, 159. Pure helpers `loadPacingState(filePath)` and `isPacingBlocked(pacing, thresholds)` in `src/pacing-gate.ts`. `pacing` config block in `src/config.ts` (optional: `pacingFilePath: string; pauseAt5h?: number; pauseAt7d?: number` — no default path, no block = gate off, thresholds default to 0.90). `src/continuous-runner.ts` in `startRun` and `_continueRun`: before `sessionMgr.createSession()`, read the pacing file and apply the gate for every spawn path (continuous start, continue, retry, and one-shot cron). The file contains `t` (Unix seconds, float); `Date.now()/1000 - t > 1800` (30 min) = stale, emit WARN and return null (does NOT block). Missing, invalid, or stale file: log WARN, proceed unblocked. Blocked: `state.phase = 'held_pacing'`, log the blocking metric(s), schedule a `setTimeout(10 * 60 * 1000)` that re-reads the pace file and either resumes (`phase → fetching`) or stays held. `held_pacing` treated like `held_disk_low` by the phase loop (no spawn, no `items_completed`). `requestStop` stops a held run at once. `agent-router ls` shows `held_pacing`. Opencode sessions are exempt. Tier 1: pure helpers, fake file fixture. Tier 2: `TestDaemonImpl` with pacing fixture (no `FakeSessionManager`).
+Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 3.1, 3.2. Depends on items 162 (event mapper and fake binary) and 163 (launch builder).
 
-- Spec: `BACKLOG.md § P2.76`
-- Held: spec review round 3 pending (not queued)
+- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · tasks 3.1, 3.2
+- [ ] Complete · PR: —
+
+---
+
+### 165. Opencode client lifecycle: heartbeat, cancel, group termination and start timeout
+
+Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 4.1, 4.2. Depends on item 164 (client core).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · tasks 4.1, 4.2
+- [ ] Complete · PR: —
+
+---
+
+### 166. Opencode config and adapter map
+
+Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 5.1, 5.2. Depends on item 165 (client lifecycle).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · tasks 5.1, 5.2
+- [ ] Complete · PR: —
+
+---
+
+### 167. Adapter in session metadata, resume by name, and the `useWorkerUid` refusal
+
+Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 6.1, 6.2, 6.3. Depends on item 166 (adapter map).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · tasks 6.1, 6.2, 6.3
+- [ ] Complete · PR: —
+
+---
+
+### 168. Pacing helpers and `pacing` config block
+
+Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 7.1, 7.2. Depends on item 167 (config and adapter map land first).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · tasks 7.1, 7.2
+- [ ] Complete · PR: —
+
+---
+
+### 169. Pacing hold for continuous runs and `held_pacing` in `ls`
+
+Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 8.1, 8.2. Depends on item 168 (pacing helpers and config).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · tasks 8.1, 8.2
+- [ ] Complete · PR: —
+
+---
+
+### 170. Starting-session counting and failed-start terminal meta
+
+Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 9.1. Depends on items 165 (client termination) and 167 (adapter metadata).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · task 9.1
+- [ ] Complete · PR: —
+
+---
+
+### 171. Abort starting sessions at shutdown
+
+Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 10.1. Depends on item 170 (starting-session counting).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · task 10.1
+- [ ] Complete · PR: —
 
 ---
 
