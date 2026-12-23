@@ -107,13 +107,13 @@ Rules for every task:
     - Depends on: 5.1
 
 - [ ] 9. Extend `prompt` CLI command with session ID prefix resolution (C2)
-  - [ ] 9.1 Resolve the `--session-id` value of `cmdPrompt` with `resolveSessionPrefix` (C2)
+  - [x] 9.1 Resolve the `--session-id` value of `cmdPrompt` with `resolveSessionPrefix` (C2)
     - `cmdPrompt` already parses `--session-id` (`bin/agent-router.ts:235-236`); the only change is to call the existing `resolveSessionPrefix(prefix: string): string` function (`bin/agent-router.ts:56`) with the prefix only — it takes no other argument, reads candidate ids from the sessions directory itself, and exits the process on zero match or ambiguity — before the `sendToDaemon` call in the `inject_prompt` branch (line 304). Mirror the resolution used by `cmdTail` (line 488). The tests run the real CLI as a subprocess, because `resolveSessionPrefix` is not exported and `bin/agent-router.ts` calls `main()` on import (`bin/agent-router.ts:1253`): each test builds a temporary `AGENT_ROUTER_HOME` with empty session directories named after the ids under test, starts a stub Unix socket server at `<AGENT_ROUTER_HOME>/sock` that records the `inject_prompt` request and answers `{ ok: true }`, writes the text `hi` to a temporary file, and spawns `node bin/agent-router.mjs prompt --session-id <prefix> --file <tmpfile>` with `child_process.spawn` (`cmdPrompt` has no `--prompt` flag and otherwise waits on stdin, `bin/agent-router.ts:227-260`); exit code, stderr and the recorded request field `session_id` (`bin/agent-router.ts:306`) are asserted.
     - Tests: `test/tier1/bin-prefix-resolution.test.ts`: `testExactIdPassThrough`, `testValidPrefixResolves`, `testShortPrefixResolves` (a 1-3 character prefix)
     - Creates: `test/tier1/bin-prefix-resolution.test.ts`
     - Depends on: none
     - _Requirements: 2.1, 2.4_
-  - [ ] 9.2 Handle CLI exit codes for zero-match and multi-match prefix resolution (C2)
+  - [x] 9.2 Handle CLI exit codes for zero-match and multi-match prefix resolution (C2)
     - WHEN the prefix matches zero sessions THEN `resolveSessionPrefix` writes `Error: no session matching prefix "<p>"` to stderr and exits with code 1. WHEN the prefix matches two or more sessions THEN it writes `Error: ambiguous prefix "<p>" matches <n> sessions:` to stderr followed by the matching session IDs, one per line, and exits with code 1. `cmdPrompt` adds no error handling of its own for these cases.
     - Tests: `test/tier1/bin-prefix-resolution.test.ts`: `testZeroPrefixExitsOne`, `testMultiPrefixListsIds` (same subprocess harness)
     - Depends on: 9.1
