@@ -1,17 +1,15 @@
 /**
- * Opencode client core (continuous-mode-papercuts-w4, item 164 / tasks 3.1 and 3.2).
+ * Opencode client (continuous-mode-papercuts-w4, items 164–165 / tasks 3.1–4.2).
  *
- * Spec: .kiro/specs/continuous-mode-papercuts-w4/ · requirements 2.1–2.9, 2.11, 2.14–2.17,
- * design C2.
+ * Spec: .kiro/specs/continuous-mode-papercuts-w4/ · requirements 2.1–2.24, design C2.
  *
  * `createOpencodeClient` implements `ACPClient` over one `opencode run --format json`
- * process per prompt. Each process runs detached in `deps.workdir`. Its stdout is mapped
- * with `parseOpencodeEvent` and queued for `notifications`.
- *
- * Not in this module yet (task 4.x): the heartbeat, `cancel()` as a signal, the
- * `opencode_exit` notification, group escalation (`terminateGroup`), the start timeout,
- * the `STDOUT_DRAIN_MS` bound and the `closed` rejections of requirement 2.24. `cancel()`
- * is a no-op until task 4.1.
+ * process per prompt. Each process runs detached in `deps.workdir`, so it is its own
+ * process group. Its stdout is mapped with `parseOpencodeEvent` and queued for
+ * `notifications`. A silent process gets a `heartbeat` notification; a process that exits
+ * non-zero or by a signal gets an `opencode_exit` notification. `kill()` and `close()`
+ * terminate the process group and end `sessionEnded`; `cancel()` sends SIGTERM to the
+ * running group only.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as readline from 'node:readline';
@@ -20,6 +18,16 @@ import type { ACPClient, ACPNotification, McpServerEntry } from '../acp.js';
 import type { Logger } from '../log.js';
 import { buildOpencodeLaunch } from './opencode-launch.js';
 import { parseOpencodeEvent } from './opencode.js';
+
+export const HEARTBEAT_INTERVAL_SECONDS = 30;
+export const HEARTBEAT_SOURCE = 'router';
+export const KILL_TIMEOUT_SECONDS = 5;
+export const KILL_POLL_INTERVAL_MS = 100;
+export const SESSION_START_TIMEOUT_SECONDS = 1800;
+/** After a prompt process exits, its stdout is read for at most this long. */
+export const STDOUT_DRAIN_MS = 200;
+
+const KILLED_BEFORE_SESSION_ID = 'opencode client killed before a sessionID was reported';
 
 export interface OpencodeClientDeps {
   /** Argv prefix placed in front of `opencode`, e.g. `["flock", "gate.lock"]`. */
@@ -30,6 +38,12 @@ export interface OpencodeClientDeps {
   log: Logger;
   /** The session worktree; every prompt process runs here, never in the daemon's cwd. */
   workdir: string;
+  /** Silence before a heartbeat. Default `HEARTBEAT_INTERVAL_SECONDS * 1000`; tests shorten it. */
+  heartbeatIntervalMs?: number;
+  /** Grace before SIGKILL, and the wait after it. Default `KILL_TIMEOUT_SECONDS * 1000`. */
+  killTimeoutMs?: number;
+  /** Wait for the first sessionID. Default `SESSION_START_TIMEOUT_SECONDS * 1000`. */
+  sessionStartTimeoutMs?: number;
 }
 
 interface ProcessResult {
@@ -41,8 +55,10 @@ interface ProcessResult {
 
 interface PromptProcess {
   readonly child: ChildProcess;
-  /** Settles once the process has exited and its stdout has ended. Never rejects. */
+  /** Settles once the process has exited and its stdout has ended or drained. Never rejects. */
   readonly done: Promise<ProcessResult>;
+  /** Set by `cancel()` or `kill()`: this process's prompt then resolves whatever its exit. */
+  stopped: boolean;
 }
 
 interface StartOptions {
@@ -114,18 +130,30 @@ function spawnFailure(error: Error): Error {
   return new Error(`opencode process could not be started: ${error.message}`);
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
 /**
  * Create an opencode client for one session. The client owns no process until
  * `newSessionWithPrompt` or `sendPrompt` starts one.
  */
 export function createOpencodeClient(deps: OpencodeClientDeps): ACPClient {
   const { log } = deps;
+  const heartbeatIntervalMs = deps.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_SECONDS * 1000;
+  const killTimeoutMs = deps.killTimeoutMs ?? KILL_TIMEOUT_SECONDS * 1000;
+  const sessionStartTimeoutMs = deps.sessionStartTimeoutMs ?? SESSION_START_TIMEOUT_SECONDS * 1000;
+
   const notes = new NotificationQueue();
   let sessionId: string | undefined;
   let mcpServers: McpServerEntry[] = [];
   let running: PromptProcess | undefined;
+  /** Process group id of the most recent child; cleared once a probe finds the group gone. */
+  let lastPgid: number | undefined;
   let promptPending = false;
-  let killRequested = false;
+  /** Set by `kill()` and `close()` before any await, so later calls see it at once. */
   let closed = false;
 
   let resolveEnded: () => void = () => {};
@@ -134,8 +162,8 @@ export function createOpencodeClient(deps: OpencodeClientDeps): ACPClient {
   });
   void sessionEnded.then(() => notes.end());
 
-  function handleLine(line: string, opts: StartOptions): void {
-    if (line.trim() === '') return;
+  function handleLine(line: string, opts: StartOptions): boolean {
+    if (line.trim() === '') return false;
     let event: ACPNotification;
     try {
       event = parseOpencodeEvent(line);
@@ -146,7 +174,7 @@ export function createOpencodeClient(deps: OpencodeClientDeps): ACPClient {
         method: 'session/notification',
         params: { type: 'opencode_unparsed', error: message },
       });
-      return;
+      return false;
     }
     notes.push(event);
     const id = sessionIdOf(event);
@@ -154,6 +182,54 @@ export function createOpencodeClient(deps: OpencodeClientDeps): ACPClient {
       if (sessionId === undefined) sessionId = id;
       opts.onSessionId?.(id);
     }
+    return true;
+  }
+
+  /** True while the group has a member. An `ESRCH` probe clears `lastPgid` (requirement 2.22). */
+  function groupAlive(pgid: number): boolean {
+    try {
+      process.kill(-pgid, 0);
+      return true;
+    } catch (error) {
+      if (errorCode(error) === 'ESRCH') {
+        if (lastPgid === pgid) lastPgid = undefined;
+        return false;
+      }
+      log.warn('opencode group probe failed', { error: errorMessage(error) });
+      return true;
+    }
+  }
+
+  function signalGroup(pgid: number, signal: NodeJS.Signals): void {
+    try {
+      process.kill(-pgid, signal);
+    } catch (error) {
+      if (errorCode(error) !== 'ESRCH') {
+        log.warn('opencode group signal failed', { signal, error: errorMessage(error) });
+      }
+    }
+  }
+
+  async function waitForGroupGone(pgid: number, ms: number): Promise<boolean> {
+    const deadline = Date.now() + ms;
+    while (groupAlive(pgid)) {
+      if (Date.now() >= deadline) return false;
+      await sleep(KILL_POLL_INTERVAL_MS);
+    }
+    return true;
+  }
+
+  /**
+   * The group-termination helper (design C2). It signals and polls only: it never touches
+   * `sessionEnded`, `notifications` or `closed`.
+   */
+  async function terminateGroup(pgid: number): Promise<void> {
+    if (!groupAlive(pgid)) return;
+    signalGroup(pgid, 'SIGTERM');
+    if (await waitForGroupGone(pgid, killTimeoutMs)) return;
+    signalGroup(pgid, 'SIGKILL');
+    if (await waitForGroupGone(pgid, killTimeoutMs)) return;
+    log.error('opencode process group survived SIGKILL', { pgid });
   }
 
   function startProcess(opts: StartOptions): PromptProcess {
@@ -171,26 +247,49 @@ export function createOpencodeClient(deps: OpencodeClientDeps): ACPClient {
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    const pid = child.pid;
+    if (pid !== undefined) lastPgid = pid;
 
     let resolveDone: (result: ProcessResult) => void = () => {};
     const done = new Promise<ProcessResult>((resolve) => {
       resolveDone = resolve;
     });
-    const proc: PromptProcess = { child, done };
+    const proc: PromptProcess = { child, done, stopped: false };
     running = proc;
 
     let exit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
     let stdoutEnded = false;
     let settled = false;
+    let heartbeat: NodeJS.Timeout | undefined;
+    let drain: NodeJS.Timeout | undefined;
+
     const finish = (result: ProcessResult): void => {
       if (settled) return;
       settled = true;
+      clearTimeout(heartbeat);
+      clearTimeout(drain);
       if (running === proc) running = undefined;
       resolveDone(result);
     };
 
+    // The heartbeat runs while the child runs; it is restarted by each parsed event.
+    const armHeartbeat = (): void => {
+      clearTimeout(heartbeat);
+      if (exit !== undefined || settled) return;
+      heartbeat = setTimeout(beat, heartbeatIntervalMs);
+    };
+    const beat = (): void => {
+      notes.push({
+        method: 'session/notification',
+        params: { type: 'heartbeat', source: HEARTBEAT_SOURCE },
+      });
+      armHeartbeat();
+    };
+
     const stdout = readline.createInterface({ input: child.stdout });
-    stdout.on('line', (line) => handleLine(line, opts));
+    stdout.on('line', (line) => {
+      if (handleLine(line, opts)) armHeartbeat();
+    });
     stdout.on('close', () => {
       stdoutEnded = true;
       if (exit !== undefined) finish({ ...exit });
@@ -201,7 +300,21 @@ export function createOpencodeClient(deps: OpencodeClientDeps): ACPClient {
 
     child.on('exit', (code, signal) => {
       exit = { code, signal };
-      if (stdoutEnded) finish({ code, signal });
+      clearTimeout(heartbeat);
+      if (code !== 0 || signal !== null) {
+        log.warn('opencode process exited non-zero', { code, signal });
+        notes.push({
+          method: 'session/notification',
+          params: { type: 'opencode_exit', code, signal },
+        });
+      }
+      // One probe of the group; `groupAlive` clears `lastPgid` on ESRCH.
+      if (pid !== undefined) groupAlive(pid);
+      if (stdoutEnded) {
+        finish({ code, signal });
+      } else {
+        drain = setTimeout(() => finish({ code, signal }), STDOUT_DRAIN_MS);
+      }
     });
     // Always listen for `error`: without a listener a missing gate binary would crash the daemon.
     child.on('error', (error) => {
@@ -213,17 +326,8 @@ export function createOpencodeClient(deps: OpencodeClientDeps): ACPClient {
       finish({ code: null, signal: null, error });
     });
 
+    armHeartbeat();
     return proc;
-  }
-
-  function signalGroup(pgid: number, signal: NodeJS.Signals): void {
-    try {
-      process.kill(-pgid, signal);
-    } catch (error) {
-      if (errorCode(error) !== 'ESRCH') {
-        log.warn('opencode group signal failed', { signal, error: errorMessage(error) });
-      }
-    }
   }
 
   async function newSessionWithPrompt(
@@ -232,24 +336,46 @@ export function createOpencodeClient(deps: OpencodeClientDeps): ACPClient {
     servers: McpServerEntry[] = [],
   ): Promise<string> {
     mcpServers = servers;
+    if (lastPgid !== undefined) await terminateGroup(lastPgid);
+    if (closed) throw new Error(KILLED_BEFORE_SESSION_ID);
     return new Promise<string>((resolve, reject) => {
       let settled = false;
+      let timer: NodeJS.Timeout | undefined;
       const proc = startProcess({
         prompt,
         onSessionId: (id) => {
           if (settled) return;
           settled = true;
+          clearTimeout(timer);
           resolve(id);
         },
       });
+      const rejectTimeout = (): void => {
+        reject(
+          new Error(`opencode reported no sessionID within ${SESSION_START_TIMEOUT_SECONDS} seconds`),
+        );
+      };
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        const pgid = proc.child.pid;
+        if (pgid === undefined) {
+          rejectTimeout();
+          return;
+        }
+        void terminateGroup(pgid).then(rejectTimeout);
+      }, sessionStartTimeoutMs);
       void proc.done.then((result) => {
         if (settled) return;
         settled = true;
-        reject(
-          result.error !== undefined
-            ? spawnFailure(result.error)
-            : new Error('opencode process exited before reporting a sessionID'),
-        );
+        clearTimeout(timer);
+        if (result.error !== undefined) {
+          reject(spawnFailure(result.error));
+        } else if (closed) {
+          reject(new Error(KILLED_BEFORE_SESSION_ID));
+        } else {
+          reject(new Error('opencode process exited before reporting a sessionID'));
+        }
       });
     });
   }
@@ -257,6 +383,7 @@ export function createOpencodeClient(deps: OpencodeClientDeps): ACPClient {
   async function sendPrompt(prompt: string): Promise<void> {
     const id = sessionId;
     if (id === undefined) throw new Error('opencode client has no session');
+    if (closed) throw new Error('opencode client closed');
     if (promptPending) throw new Error('opencode prompt already running');
     promptPending = true;
     try {
@@ -267,23 +394,32 @@ export function createOpencodeClient(deps: OpencodeClientDeps): ACPClient {
         await running.done;
       }
       if (closed) throw new Error('opencode client closed');
-      const result = await startProcess({ prompt, sessionId: id }).done;
+      // A leftover member of the previous group must not keep the gate's lock (requirement 2.21).
+      if (lastPgid !== undefined) await terminateGroup(lastPgid);
+      if (closed) throw new Error('opencode client closed');
+      const proc = startProcess({ prompt, sessionId: id });
+      const result = await proc.done;
       if (result.error !== undefined) throw spawnFailure(result.error);
-      if (result.code === 0 || killRequested) return;
+      if (result.code === 0 || proc.stopped) return;
       throw new Error('opencode process exited unexpectedly');
     } finally {
       promptPending = false;
     }
   }
 
+  function cancel(): void {
+    const proc = running;
+    if (proc === undefined) return;
+    proc.stopped = true;
+    if (proc.child.pid !== undefined) signalGroup(proc.child.pid, 'SIGTERM');
+  }
+
   async function kill(): Promise<void> {
-    killRequested = true;
     closed = true;
     const proc = running;
-    if (proc !== undefined && proc.child.pid !== undefined) {
-      signalGroup(proc.child.pid, 'SIGTERM');
-      await proc.done;
-    }
+    if (proc !== undefined) proc.stopped = true;
+    const pgid = proc !== undefined ? proc.child.pid : lastPgid;
+    if (pgid !== undefined) await terminateGroup(pgid);
     resolveEnded();
   }
 
@@ -303,8 +439,7 @@ export function createOpencodeClient(deps: OpencodeClientDeps): ACPClient {
 
     sendPrompt,
 
-    // Task 4.1 sends SIGTERM to the running group here; until then a cancel does nothing.
-    cancel(): void {},
+    cancel,
 
     notifications: {
       [Symbol.asyncIterator]: (): AsyncIterator<ACPNotification> => ({
