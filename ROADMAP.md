@@ -33,16 +33,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ## Active Roadmap
 
-### 166. Opencode config and adapter map
-
-Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement tasks 5.1, 5.2. Depends on item 165 (client lifecycle).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · tasks 5.1, 5.2
-- [ ] Complete · PR: —
-
----
-
 ### 167. Adapter in session metadata, resume by name, and the `useWorkerUid` refusal
 
 Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -544,6 +534,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 166. Opencode config and adapter map
+
+Read `.kiro/specs/continuous-mode-papercuts-w4/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 5.1, 5.2. Depends on item 165 (client lifecycle).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w4/` · tasks 5.1, 5.2
+- [x] Complete · PR: #244
+
+---
 
 ### 165. Opencode client lifecycle: heartbeat, cancel, group termination and start timeout
 

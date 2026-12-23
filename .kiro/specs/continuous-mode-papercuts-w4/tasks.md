@@ -64,14 +64,14 @@ Rules for every task:
     - Depends on: 4.1
     - _Requirements: 2.13, 2.16, 2.20, 2.21, 2.22, 2.23, 2.24_
 
-- [ ] 5. Opencode configuration and adapter map (C3, C4)
-  - [ ] 5.1 Accept `opencode` in `RepoAdapterConfig` and `validateConfig` (C3)
+- [x] 5. Opencode configuration and adapter map (C3, C4)
+  - [x] 5.1 Accept `opencode` in `RepoAdapterConfig` and `validateConfig` (C3)
     - In `src/config.ts`, widen `RepoAdapterConfig.type` to `'kiro' | 'claude-code' | 'opencode'`, add `gateCommand?: string[]`, and in `validateConfig` accept the third type, require `model` and `gateCommand` for it with the exact messages of Requirements 3.2 and 3.3, change the type-error message to Requirement 3.5, and after `repos` and `useWorkerUid` are parsed throw the Requirement 3.4 message for the first `opencode` repo when `useWorkerUid` is `true`. Verify A7 first, and confirm with `git grep` that no existing test asserts the old type-error message (A10). The test file checks a valid opencode repo, each missing or malformed field (no `model` key gives `required for the opencode adapter`; `model: ""` gives the existing `must be a non-empty string`, because that check runs first for every adapter type; no `gateCommand`, empty array, array with an empty string, non-array), the `useWorkerUid` refusal (with and without an opencode repo), and the new type-error message.
     - Creates: `test/tier1/validate-config-opencode.test.ts`
     - New names: `gateCommand`
     - Depends on: none
     - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5_
-  - [ ] 5.2 Add `createOpencodeAdapter` and move `buildAdapterMap` to `src/adapter-map.ts` (C4)
+  - [x] 5.2 Add `createOpencodeAdapter` and move `buildAdapterMap` to `src/adapter-map.ts` (C4)
     - Create `src/adapters/opencode-adapter.ts` with `createOpencodeAdapter(deps: OpencodeAdapterDeps): AgentAdapter` per design C4. Create `src/adapter-map.ts` with `buildAdapterMap` moved unchanged from `src/index.ts:121-140` (verify A1 and A11 first) plus the `opencode` branch; delete the function from `src/index.ts`, import it from `src/adapter-map.ts` and remove the now-unused imports from `src/index.ts`: `createClaudeCodeAdapter`, `RepoConfig` (line 9, `AgentRouterConfig` stays) and `AgentAdapter` (line 30), which only `buildAdapterMap` used (`npm run typecheck` and the repo's lint must stay clean) (`src/adapter-map.ts` imports it from `src/adapters/claude-code.ts` for the `claude-code` branch) (both call sites, `src/index.ts:723` and `:1133`, stay as they are). The test builds a map from three repos (no adapter, `claude-code`, `opencode`), asserts the slug keys, the adapter `name` of each, that the opencode adapter's `spawn({ sessionId: 's', env })` with `env.WORKDIR` set returns a new client object on each call and without a non-empty `WORKDIR` throws `opencode adapter requires WORKDIR in the spawn environment`, that `capabilities()` is `{ events: [], perToolMatching: false }`, and that `installHooks` and `uninstallHooks` resolve.
     - Creates: `src/adapters/opencode-adapter.ts`, `src/adapter-map.ts`, `test/tier1/adapter-map-opencode.test.ts`
     - New names: `createOpencodeAdapter`, `OpencodeAdapterDeps`

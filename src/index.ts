@@ -6,7 +6,7 @@ import { serve } from '@hono/node-server';
 import type { ServerType } from '@hono/node-server';
 import cron from 'node-cron';
 import { loadConfig, classifyConfigChange } from './config.js';
-import type { AgentRouterConfig, RepoConfig } from './config.js';
+import type { AgentRouterConfig } from './config.js';
 import { watchConfig } from './config-watch.js';
 import type { ConfigWatcher } from './config-watch.js';
 import { createLogger } from './log.js';
@@ -26,8 +26,7 @@ import { createGitHubClient, createTokenResolver, resolveSessionTokenEnv } from 
 import { createDaemonTokenStore } from './daemon-token.js';
 import { createVerifier } from './verify-session.js';
 import { createKiroAdapter } from './adapters/kiro.js';
-import { createClaudeCodeAdapter } from './adapters/claude-code.js';
-import type { AgentAdapter } from './agent-adapter.js';
+import { buildAdapterMap } from './adapter-map.js';
 import { evaluateWakePolicy } from './router.js';
 import {
   composeCheckRunPrompt,
@@ -112,31 +111,6 @@ function composePromptFromEvent(event: QueuedEvent): string | null {
     return composeCommandTriggerPrompt(payload as IssueCommentPayload);
   }
   return null;
-}
-
-// ---------------------------------------------------------------------------
-// Adapter map: per-repo adapter selection
-// ---------------------------------------------------------------------------
-
-function buildAdapterMap(
-  repos: RepoConfig[],
-  defaultAdapter: AgentAdapter,
-  log: Logger,
-): Map<string, AgentAdapter> {
-  const adapters = new Map<string, AgentAdapter>();
-  for (const repo of repos) {
-    const slug = `${repo.owner}/${repo.name}`;
-    if (!repo.adapter || repo.adapter.type === 'kiro') {
-      adapters.set(slug, defaultAdapter);
-    } else if (repo.adapter.type === 'claude-code') {
-      const deps: { log: Logger; model?: string } = { log };
-      if (repo.adapter.model !== undefined) {
-        deps.model = repo.adapter.model;
-      }
-      adapters.set(slug, createClaudeCodeAdapter(deps));
-    }
-  }
-  return adapters;
 }
 
 // ---------------------------------------------------------------------------

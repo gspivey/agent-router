@@ -585,7 +585,7 @@ describe('validateConfig', () => {
 
   it('throws FatalError when adapter.type is unknown', () => {
     const cfg = validConfig({
-      repos: [{ owner: 'org', name: 'repo', adapter: { type: 'opencode' } }],
+      repos: [{ owner: 'org', name: 'repo', adapter: { type: 'codex' } }],
     });
     expect(() => validateConfig(cfg)).toThrow(FatalError);
     expect(() => validateConfig(cfg)).toThrow(/adapter\.type/);
@@ -724,7 +724,8 @@ describe('property: configuration validation invariants (3.5)', () => {
   it('always succeeds for valid port, non-empty secret, and non-empty repo owner/name', () => {
     fc.assert(
       fc.property(
-        fc.integer({ min: 1, max: 65535 }),
+        // 3100 is the default controlPort; validateConfig rejects an equal port.
+        fc.integer({ min: 1, max: 65535 }).filter((p) => p !== 3100),
         fc.string({ minLength: 1, maxLength: 50 }),
         fc.string({ minLength: 1, maxLength: 30 }),
         fc.string({ minLength: 1, maxLength: 30 }),
