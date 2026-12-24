@@ -163,7 +163,7 @@ Rules for every task:
     - Depends on: 12.2
     - _Requirements: 5.10, 5.11, 5.12, 5.13, 5.14, 5.16_
 - [ ] 14. Runner holds (pull request 14)
-  - [ ] 14.1 Make runner item selection hold-aware (C14)
+  - [x] 14.1 Make runner item selection hold-aware (C14)
     - In `src/continuous-runner.ts` add `'all_held'` and `'run_held'` to `ContinuousRunStopReason` (line 26) and to the warn-level list in `_stopRun`; add the required `sessionFiles: Pick<SessionFiles, 'listSessions' | 'readMeta'>` dep to `ContinuousRunnerDeps` and pass the daemon's `sessionFiles` in `src/index.ts`. In `_continueRun` and `startRun` call `deriveHolds(sessionFiles.listSessions(), repo)` before picking: `runHeld` stops with `run_held`; otherwise call `pickFirstOpenItem(tasks, holds.items)` and pass `held: [...holds.items].sort()` to `composeCronPrompt`; a `null` pick stops with `all_held` when any unchecked task has an `item`, else `queue_empty`. Update the runner test doubles: every `createContinuousRunner` call in `test/tier1/continuous-runner.test.ts`, `test/tier2/continuous-mode.test.ts`, `test/tier2/continuous-retry.test.ts`, `test/tier2/continuous-start-cli.test.ts` and `test/tier2/verified-merge-continuous.test.ts` supplies a `sessionFiles` double or the real one.
     - Tests: `test/tier1/continuous-runner.test.ts`: `testRunnerSkipsHeldItemAndListsSkipList`, `testRunnerStopsAllHeld`, `testRunnerStopsRunHeld`, `testStartRunStopsAllHeld`, `testStartRunStopsRunHeld`. Until task 15.1 lands a blocked end still stops the run with `item_failed` (Requirement 1.11), so this task is green on its own and the existing `testBlockedEndStopsRunWithItemFailed` keeps passing.
     - New names: `all_held`, `run_held`

@@ -14,6 +14,7 @@ import type { SessionManager, SessionHandle } from '../../src/session-mgr.js';
 import type { GitHubClient } from '../../src/github.js';
 import type { Logger } from '../../src/log.js';
 import type { AgentRouterConfig } from '../../src/config.js';
+import { makeSessionFilesStub } from './support/session-files-stub.js';
 
 const REPO_KEY = 'myorg/myrepo';
 
@@ -77,6 +78,7 @@ afterEach(() => {
 function runnerWith(config: AgentRouterConfig): ContinuousRunner {
   return createContinuousRunner({
     getConfig: () => config,
+    sessionFiles: makeSessionFilesStub(),
     sessionMgr: makeSessionMgr(),
     github: makeGitHub(),
     log: makeLogger(),

@@ -128,7 +128,7 @@ function buildHarness(github: GitHubClient): Harness {
     repos: [{ owner: OWNER, name: REPO_NAME, continuous: true, baseBranch: 'development' }],
   } as unknown as AgentRouterConfig;
 
-  const runner = createContinuousRunner({ getConfig: () => config, sessionMgr: mgr, github, log });
+  const runner = createContinuousRunner({ getConfig: () => config, sessionMgr: mgr, sessionFiles: sf, github, log });
   runnerRef = runner;
 
   return { mgr, runner, verify };
