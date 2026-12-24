@@ -35,16 +35,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ---
 
-### 194. ROADMAP item parser
-
-Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement task 8.1. No code dependency on the earlier items; it follows item 193 in build order.
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 8.1
-- [ ] Complete · PR: —
-
----
-
 ### 195. Item meta, prompt and item mismatch
 
 Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -266,6 +256,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 194. ROADMAP item parser
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 8.1. No code dependency on the earlier items; it follows item 193 in build order.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 8.1
+- [x] Complete · PR: #273
+
+---
 
 ### 193. Check watchdog CI-start nudge
 
