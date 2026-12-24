@@ -94,8 +94,8 @@ Rules for every task:
     - New names: `ciHealth`
     - Depends on: 6.1
     - _Requirements: 2.4, 2.5_
-- [ ] 7. Check watchdog CI-start nudge (pull request 7)
-  - [ ] 7.1 Add `evaluateCiStartNudge` and `ciStartNudgePrompt` (C8)
+- [x] 7. Check watchdog CI-start nudge (pull request 7)
+  - [x] 7.1 Add `evaluateCiStartNudge` and `ciStartNudgePrompt` (C8)
     - In `src/check-watchdog.ts` add `CI_START_NUDGE_DELAY_MS` (900000), `CI_START_NUDGE_SHA_LENGTH` (7), `CiStartObservation`, `evaluateCiStartNudge(input)` and `ciStartNudgePrompt(headSha)` exactly as in design C8. Both functions are pure and not yet called.
     - **Property 3: CI-start nudge threshold** - For any sequence of observations for one head SHA, `evaluateCiStartNudge` reports `due` only when every observation since `firstEmptyAt` was empty (check-runs `200` with `0` runs and combined status `200` with `0` statuses), at least `CI_START_NUDGE_DELAY_MS` has passed, and the SHA was not yet nudged.
     - **Validates: Requirements 3.1, 3.2, 3.3**
@@ -103,7 +103,7 @@ Rules for every task:
     - New names: `CI_START_NUDGE_DELAY_MS`, `CI_START_NUDGE_SHA_LENGTH`, `CiStartObservation`, `evaluateCiStartNudge`, `ciStartNudgePrompt`
     - Depends on: 6.1
     - _Requirements: 3.1, 3.2, 3.3_
-  - [ ] 7.2 Deliver the CI-start nudge from `poll` (C8)
+  - [x] 7.2 Deliver the CI-start nudge from `poll` (C8)
     - In `poll`, when `probeCheckRuns` returns `200` with no runs, also call `probeCombinedStatus`, build the `CiStartObservation`, and call `evaluateCiStartNudge` with the `firstEmptyAt` kept in a `ciStartEmptySince` map keyed `<repo>@<headSha>`. When check-runs returns anything else (a status other than `200`, or `200` with runs), delete that map entry and call nothing further, so the count restarts. When `due`, call `sessionMgr.injectPrompt(sessionId, ciStartNudgePrompt(headSha), 'router')`, then add the key to a `ciStartNudged` set and delete the map entry. Store the returned `firstEmptyAt` (delete the entry when it is `undefined`). The existing `catch` handles an `injectPrompt` failure and the nudge is retried at the next poll. When `probeCombinedStatus` returns a status other than `200`, log `ci_signal_unknown` (fields `repo`, `source` `combined_status`, `status`), rate-limited per repo and source as in task 6.1. Add a `shortcut:` comment that both maps are in memory and a restart restarts the count.
     - Tests: `test/tier1/check-watchdog.test.ts`: `testPollInjectsCiStartNudgeOnce`, `testPollNoNudgeWhenStatusesExist`, `testPollNoNudgeWhenCombinedStatusFails`, `testPollCiStartCountRestartsOnCheckRunsNon200` (empty for 10 minutes, then check-runs `403`, then empty for 5 minutes: no nudge), `testPollLogsUnknownCombinedStatusOncePerInterval`.
     - Depends on: 7.1

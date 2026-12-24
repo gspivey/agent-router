@@ -35,16 +35,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ---
 
-### 193. Check watchdog CI-start nudge
-
-Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement tasks 7.1, 7.2. Depends on item 192 (the fallback in `poll` and `getCiHealth`).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 7.1, 7.2
-- [ ] Complete · PR: —
-
----
-
 ### 194. ROADMAP item parser
 
 Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -276,6 +266,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 193. Check watchdog CI-start nudge
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 7.1, 7.2. Depends on item 192 (the fallback in `poll` and `getCiHealth`).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 7.1, 7.2
+- [x] Complete · PR: #272
+
+---
 
 ### 192. Check watchdog poll and health
 
