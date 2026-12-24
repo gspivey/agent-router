@@ -199,16 +199,18 @@ describe('session termination (Req 20.6, 21.5)', () => {
 });
 
 describe('shutdown (Req 16.7)', () => {
-  it('marks all active sessions as abandoned', async () => {
+  it('leaves sessions with a kiro_session_id active and stamped shutdown_at (resumable, P2.64)', async () => {
     const h1 = await mgr.createSession('Task 1');
     const h2 = await mgr.createSession('Task 2');
 
     await mgr.shutdown();
 
-    const meta1 = sf.readMeta(h1.sessionId);
-    const meta2 = sf.readMeta(h2.sessionId);
-    expect(meta1.status).toBe('abandoned');
-    expect(meta2.status).toBe('abandoned');
+    for (const h of [h1, h2]) {
+      const meta = sf.readMeta(h.sessionId);
+      expect(meta.status).toBe('active');
+      expect(typeof meta.shutdown_at).toBe('number');
+      expect(meta.termination_reason).toBeUndefined();
+    }
   }, 15_000);
 });
 

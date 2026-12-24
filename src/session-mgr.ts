@@ -1,16 +1,252 @@
 import * as crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import type { Database } from './db.js';
 import type { Logger } from './log.js';
 import type { SessionFiles, SessionPaths, PromptSource, StreamEntry, SessionMeta } from './session-files.js';
 import type { EventQueue } from './queue.js';
 import { createEventQueue } from './queue.js';
-import type { ACPClient, ACPNotification } from './acp.js';
+import type { ACPClient, ACPNotification, McpServerEntry } from './acp.js';
 import type { SessionTimeoutConfig } from './config.js';
 import { isCommentCommand, extractCommentIds } from './comment-tracker.js';
 import type { GitHubClient } from './github.js';
 import type { VerifySessionFn, VerifyResult } from './verify-session.js';
 import type { TurnQueue } from './turn-queue.js';
 import { createTurnQueue } from './turn-queue.js';
+import type { WorktreeManager } from './worktree-manager.js';
+import type { TokenStore } from './token-store.js';
+import { isValidRepoString } from './token-store.js';
+import type { Reaper } from './reaper.js';
+
+const execFileAsync = promisify(execFile);
+
+// ---------------------------------------------------------------------------
+// MCP server entry construction — pure helper for ACP session wiring
+// ---------------------------------------------------------------------------
+
+/**
+ * Build the ACP MCP server entry for a session, or `undefined` when no daemon
+ * socket is configured (graceful degradation — the session then runs without
+ * the daemon's MCP tools, preserving pre-feature behavior).
+ *
+ * Pure — no I/O, no `process.env` reads. The `.ts`/`.js` and loader-URL
+ * decisions live in `index.ts` (via `resolveMcpServerCommand`); this helper
+ * only forwards whatever `command`/`commandArgs`/`serverPath` it is given and
+ * assembles the `env` array. Callers pass any extra env variables to forward
+ * (e.g. `GITHUB_API_BASE_URL`) via `extraEnv`.
+ *
+ * The entry's `env` is an ARRAY of `{ name, value }` pairs (the ACP stdio
+ * shape), NOT a Record.
+ */
+export function buildMcpServerEntry(
+  sessionId: string,
+  daemonSocket: string | undefined,
+  serverPath: string,
+  command: string,
+  commandArgs: string[],
+  extraEnv?: Array<{ name: string; value: string }>,
+): McpServerEntry | undefined {
+  if (daemonSocket === undefined) return undefined;
+  return {
+    name: 'agent-router',
+    command,
+    args: [...commandArgs, serverPath],
+    env: [
+      { name: 'AGENT_ROUTER_SESSION_ID', value: sessionId },
+      { name: 'AGENT_ROUTER_SOCKET', value: daemonSocket },
+      ...(extraEnv ?? []),
+    ],
+  };
+}
+
+// ---------------------------------------------------------------------------
+// read_repos parsing — pure functions for extracting read_repos from prompts
+// ---------------------------------------------------------------------------
+
+/** Result of parsing read_repos from a prompt's YAML frontmatter. */
+export interface ReadReposParseResult {
+  /** Valid read_repos entries (owner/repo format). Empty array if none found. */
+  repos: string[];
+  /** Invalid entries that failed validation (for diagnostics). */
+  invalid: string[];
+}
+
+/**
+ * Extract YAML frontmatter from the beginning of a prompt string.
+ *
+ * Frontmatter is delimited by `---` on the first line and a closing `---`
+ * on a subsequent line. Returns the raw frontmatter content (without
+ * delimiters), or undefined if no valid frontmatter is found.
+ */
+export function extractFrontmatter(prompt: string): string | undefined {
+  // Frontmatter must start at the very beginning of the string
+  if (!prompt.startsWith('---')) return undefined;
+
+  // Find the closing delimiter. The opening `---` may have trailing whitespace
+  // or a newline immediately after it.
+  const firstNewline = prompt.indexOf('\n');
+  if (firstNewline === -1) return undefined;
+
+  // Check that the first line is only `---` (with optional trailing whitespace)
+  const firstLine = prompt.slice(0, firstNewline).trim();
+  if (firstLine !== '---') return undefined;
+
+  // Find the closing `---` on its own line
+  const rest = prompt.slice(firstNewline + 1);
+  const lines = rest.split('\n');
+  let closingIndex = -1;
+  let charCount = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i]!.trim() === '---') {
+      closingIndex = i;
+      break;
+    }
+    charCount += lines[i]!.length + 1; // +1 for the newline
+  }
+
+  if (closingIndex === -1) return undefined;
+
+  // Return the content between the two `---` lines
+  return lines.slice(0, closingIndex).join('\n');
+}
+
+/**
+ * Parse `read_repos` from YAML frontmatter content.
+ *
+ * Supports the common YAML list format:
+ * ```
+ * read_repos:
+ *   - owner/repo
+ *   - owner/other-repo
+ * ```
+ *
+ * Also supports inline flow syntax:
+ * ```
+ * read_repos: [owner/repo, owner/other-repo]
+ * ```
+ *
+ * This is a minimal YAML subset parser — it does NOT handle the full YAML spec.
+ * Only the `read_repos` key is extracted; other keys are ignored.
+ */
+export function parseReadReposFromFrontmatter(frontmatter: string): ReadReposParseResult {
+  const lines = frontmatter.split('\n');
+  const repos: string[] = [];
+  const invalid: string[] = [];
+
+  let inReadRepos = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+
+    // Check for the `read_repos:` key
+    if (/^read_repos\s*:/.test(line)) {
+      inReadRepos = true;
+
+      // Check for inline flow syntax: read_repos: [owner/repo, owner/other]
+      const inlineMatch = line.match(/^read_repos\s*:\s*\[([^\]]*)\]\s*$/);
+      if (inlineMatch !== null) {
+        const items = inlineMatch[1]!.split(',').map((s) => s.trim()).filter((s) => s.length > 0);
+        for (const item of items) {
+          if (isValidRepoString(item)) {
+            repos.push(item);
+          } else {
+            invalid.push(item);
+          }
+        }
+        inReadRepos = false;
+        continue;
+      }
+
+      // Check for a single value on the same line: read_repos: owner/repo
+      const singleValue = line.replace(/^read_repos\s*:\s*/, '').trim();
+      if (singleValue.length > 0 && !singleValue.startsWith('-') && !singleValue.startsWith('[')) {
+        if (isValidRepoString(singleValue)) {
+          repos.push(singleValue);
+        } else {
+          invalid.push(singleValue);
+        }
+        inReadRepos = false;
+        continue;
+      }
+
+      continue;
+    }
+
+    // If we're inside the read_repos block, look for list items
+    if (inReadRepos) {
+      // A line that is not indented or is a new key ends the block
+      if (line.trim().length === 0) continue; // blank lines are ok inside the block
+      if (/^\S/.test(line)) {
+        // New top-level key — end of read_repos block
+        inReadRepos = false;
+        continue;
+      }
+
+      // List item: `  - owner/repo`
+      const itemMatch = line.match(/^\s+-\s+(.+)$/);
+      if (itemMatch !== null) {
+        const value = itemMatch[1]!.trim();
+        if (isValidRepoString(value)) {
+          repos.push(value);
+        } else {
+          invalid.push(value);
+        }
+      }
+      // Non-list-item indented lines (e.g., comments) are ignored
+    }
+  }
+
+  return { repos, invalid };
+}
+
+/**
+ * Parse `read_repos` from a prompt string.
+ *
+ * Extracts YAML frontmatter (if present) and parses `read_repos` from it.
+ * Returns an empty result if no frontmatter or no `read_repos` key is found.
+ */
+export function parseReadReposFromPrompt(prompt: string): ReadReposParseResult {
+  const frontmatter = extractFrontmatter(prompt);
+  if (frontmatter === undefined) {
+    return { repos: [], invalid: [] };
+  }
+  return parseReadReposFromFrontmatter(frontmatter);
+}
+
+/**
+ * Resolve the final `read_repos` list for a session.
+ *
+ * Priority:
+ * 1. Explicit `readRepos` parameter (if provided and non-empty, used as-is)
+ * 2. Parsed from prompt YAML frontmatter
+ *
+ * All entries are validated as `owner/repo` format. Invalid entries are
+ * filtered out (logged by the caller).
+ *
+ * Returns the validated repos array and any invalid entries for diagnostic logging.
+ */
+export function resolveReadRepos(
+  prompt: string,
+  explicitReadRepos?: string[],
+): ReadReposParseResult {
+  // Explicit parameter takes priority
+  if (explicitReadRepos !== undefined && explicitReadRepos.length > 0) {
+    const repos: string[] = [];
+    const invalid: string[] = [];
+    for (const repo of explicitReadRepos) {
+      if (isValidRepoString(repo)) {
+        repos.push(repo);
+      } else {
+        invalid.push(repo);
+      }
+    }
+    return { repos, invalid };
+  }
+
+  // Fall back to prompt frontmatter parsing
+  return parseReadReposFromPrompt(prompt);
+}
 
 export interface SessionHandle {
   sessionId: string;
@@ -20,6 +256,10 @@ export interface SessionHandle {
   eventQueue: EventQueue;
   turnQueue: TurnQueue;
   kiroPid: number;
+  /** Project name this session is bound to for write operations. */
+  boundProject?: string | undefined;
+  /** Repos in the bound project (write-authorized). */
+  boundProjectRepos?: string[] | undefined;
 }
 
 /** Thrown by completeSession when one or more registered PRs are still open on GitHub. */
@@ -40,16 +280,66 @@ export interface MergePRResult {
   message: string;
 }
 
+/**
+ * Per-session mutable state: timers and flags that track in-flight lifecycle.
+ * Consolidates what was previously 4 parallel Maps/Set into a single record
+ * per session, reducing the risk of one cleanup path missing a map.
+ */
+export interface SessionState {
+  /** Inactivity timer — reset on every agent notification. */
+  inactivityTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Absolute max-lifetime timer — hard cap regardless of activity. */
+  lifetimeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Grace-period timer — set when auto-completion fires. */
+  graceTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Set when the complete_session MCP call is received. */
+  completionFlag: boolean;
+  /**
+   * Set while completeSession or the inactivity watchdog is awaiting verify().
+   * handleVerifiedMerged is a no-op while this is set, so the verifier's merge
+   * callback cannot re-enter completeSession from inside its own verify.
+   */
+  completing: boolean;
+}
+
 export interface SessionManager {
-  createSession(originalPrompt: string, repo?: string): Promise<SessionHandle>;
+  createSession(originalPrompt: string, repo?: string, readRepos?: string[]): Promise<SessionHandle>;
   hasActiveSessionForRepo(repo: string): boolean;
   injectPrompt(sessionId: string, prompt: string, source: PromptSource): Promise<void>;
   registerPR(sessionId: string, repo: string, prNumber: number): Promise<void>;
   mergePR(sessionId: string, repo: string, prNumber: number): Promise<MergePRResult>;
   completeSession(sessionId: string, reason: string): Promise<void>;
-  terminateSession(sessionId: string, reason?: 'terminated_cli' | 'terminated_web', actor?: string): Promise<void>;
+  terminateSession(sessionId: string, reason?: 'terminated_cli' | 'terminated_web' | 'killed_by_operator', actor?: string): Promise<void>;
   getActiveSession(sessionId: string): SessionHandle | null;
+  /**
+   * Called by the verifier after it writes `termination_reason: merged`.
+   * Completes the still-registered session, as if `complete_session` had been
+   * called. No-op when the session is unregistered or a verify it started is
+   * still in flight (`completing`). Errors are logged, never thrown.
+   */
+  handleVerifiedMerged(sessionId: string): void;
+  resumeSessions(): Promise<{ resumed: number; terminated: number }>;
+  /**
+   * Abort every session whose createSession has not settled (Requirements 8.3,
+   * 8.4): kill its client, end it as `shutdown`, and reject its createSession.
+   * Resolves at once when nothing is starting. Never throws.
+   */
+  abortStartingSessions(): Promise<void>;
   shutdown(): Promise<void>;
+
+  // --- Agent process isolation (FR-4) ---
+  /** Store the per-session capability token presented on the agent socket. */
+  setCapToken(sessionId: string, token: string): void;
+  /** Constant-time cap-token validation. Empty tokens are rejected. */
+  validateCapToken(sessionId: string, token: string): boolean;
+  /** The bound repo for a session, or undefined. */
+  getSessionRepo(sessionId: string): string | undefined;
+  /** The read-scoped repos for a session (never undefined — empty when none). */
+  getSessionReadRepos(sessionId: string): string[];
+  /** The recorded worktree path for a session, or undefined. */
+  getWorktreePath(sessionId: string): string | undefined;
+  /** Count of currently-active sessions launched under useWorkerUid (pkill guard). */
+  getActiveWorkerSessionCount(): number;
 }
 
 /** Default session timeout configuration. */
@@ -58,6 +348,65 @@ const DEFAULT_SESSION_TIMEOUT: SessionTimeoutConfig = {
   maxLifetimeMinutes: 120,
   gracePeriodAfterMergeSeconds: 60,
 };
+
+/** Default deadline (ms) for the verify() call inside the inactivity watchdog. */
+export const DEFAULT_VERIFY_DEADLINE_MS = 30_000;
+
+// ---------------------------------------------------------------------------
+// Agent process isolation — pure guards (FR-4.6 / FR-4.7)
+// ---------------------------------------------------------------------------
+
+/** Minimal shape of an active session for the concurrent-project guard. */
+export interface ActiveSessionInfo {
+  sessionId: string;
+  repo?: string | undefined;
+}
+
+/**
+ * Per-session agent-isolation parameters threaded from the session manager to
+ * the acpSpawner lambda (which forwards them to the adapter's `spawn`).
+ */
+export interface IsolationSpawnInfo {
+  useWorkerUid: boolean;
+  capToken: string;
+  agentSocketPath: string;
+}
+
+/**
+ * Refuse concurrent sessions for a *different* project when `useWorkerUid` is
+ * on (FR-4.6). All sessions share the `agentworker` uid, so one agent could
+ * read another's cap token from `/proc`; cross-project concurrency is the
+ * attack surface closed here. No-op when `useWorkerUid` is false or `newRepo`
+ * is undefined. Throws (does not return) on conflict. The `force` flag on
+ * CLI `new_session` must NOT bypass this check — it is enforced in
+ * `createSession`, below the force check.
+ */
+export function checkConcurrentProjectConflict(
+  newRepo: string | undefined,
+  activeSessions: ActiveSessionInfo[],
+  useWorkerUid: boolean,
+): void {
+  if (useWorkerUid !== true || newRepo === undefined) return;
+  const lower = newRepo.toLowerCase();
+  const conflict = activeSessions.find(
+    (s) => s.repo !== undefined && s.repo.toLowerCase() !== lower,
+  );
+  if (conflict !== undefined) {
+    throw new Error(
+      `Cannot spawn concurrent sessions for different projects in useWorkerUid mode — stop ${conflict.sessionId} first`,
+    );
+  }
+}
+
+/**
+ * The pkill guard decision (FR-4.7): reap stray `agentworker` processes only
+ * when NO worker sessions remain active. FR-4.6 permits concurrent
+ * same-project sessions, so a blanket uid kill while siblings run would
+ * SIGKILL their kiro processes.
+ */
+export function shouldReapWorkerProcesses(remainingWorkerSessions: number): boolean {
+  return remainingWorkerSessions <= 0;
+}
 
 // ---------------------------------------------------------------------------
 // Session Registry — in-memory Map<sessionId, SessionHandle>
@@ -123,10 +472,20 @@ function translateNotification(notification: ACPNotification): StreamEntry {
 // createSessionManager
 // ---------------------------------------------------------------------------
 
+/** A session whose createSession has not settled yet (papercuts W4 C8). */
+interface StartingSession {
+  repo: string | undefined;
+  acp: ACPClient;
+  /** Set by abortStartingSessions (task 10.1) before it kills the client. */
+  aborted?: boolean;
+}
+
 export function createSessionManager(deps: {
   db: Database;
   sessionFiles: SessionFiles;
-  acpSpawner: (sessionId: string, repo?: string) => ACPClient;
+  acpSpawner: (sessionId: string, repo?: string, isolation?: IsolationSpawnInfo, adapterName?: string) => ACPClient;
+  /** Name of the adapter that will spawn a session for this repo (written to meta.adapter). */
+  adapterNameFor?: (repo: string | undefined) => string;
   log: Logger;
   sessionTimeout?: SessionTimeoutConfig;
   /** Seconds to wait for busy sessions during shutdown (default 60). */
@@ -146,57 +505,448 @@ export function createSessionManager(deps: {
    * verification).
    */
   verify?: VerifySessionFn;
+  /** Best-effort callback fired after a session reaches terminal state. */
+  onSessionEnd?: (sessionId: string) => void;
+  /** Best-effort callback fired when a session leaves the registry (after process is killed). */
+  onSessionEnded?: (sessionId: string, repo: string | undefined, reason: string) => void;
+  /** Optional worktree manager for isolated per-session working directories. */
+  worktreeManager?: WorktreeManager;
+  /** Optional Token_Store for project-scoped credential resolution. */
+  tokenStore?: TokenStore;
+  /** Credential delivery mode. Default: 'env'. */
+  credentialMode?: 'env' | 'mcp';
+  /** Optional session reaper for automatic disk reclamation. */
+  reaper?: Reaper;
+  /** Milliseconds to wait for verify() before treating as timed-out (default 30_000). */
+  verifyDeadlineMs?: number;
+  /** Unix socket path the per-session MCP server uses to reach the daemon. */
+  daemonSocket?: string;
+  /**
+   * Resolved command/args/path for launching the per-session MCP server.
+   * When present together with `daemonSocket`, each session forwards an MCP
+   * server entry via ACP `session/new` / `session/load`. When either is
+   * absent, sessions run without MCP tools (pre-feature behavior).
+   */
+  mcpServerCommand?: { command: string; args: string[]; serverPath: string };
+  /** Extra env variables to forward to the MCP server (e.g. GITHUB_API_BASE_URL). */
+  extraEnv?: Array<{ name: string; value: string }>;
+  /**
+   * Agent process isolation (FR-4.6/FR-4.7). When true, createSession and
+   * resumeSessions refuse concurrent cross-project sessions, and the last
+   * worker session's cleanup reaps stray `agentworker` processes.
+   */
+  useWorkerUid?: boolean;
+  /**
+   * Agent-only socket path forwarded to the per-session MCP server env
+   * (AGENT_ROUTER_AGENT_SOCK) and to the adapter when useWorkerUid is on.
+   */
+  agentSocketPath?: string;
+  /**
+   * Optional callback fired after a session is created and ACP is initialized.
+   * The daemon uses this to install adapter hooks (e.g. KiroAdapter writes
+   * ~/.kiro/agents/agent-router.json). Best-effort: errors are logged and swallowed
+   * so a hook installation failure never prevents a session from starting.
+   */
+  installHooksForSession?: (sessionId: string) => Promise<void>;
 }): SessionManager {
-  const { db, sessionFiles, acpSpawner, log } = deps;
+  const { db, sessionFiles, acpSpawner, adapterNameFor, log } = deps;
   const github = deps.github;
   const verify = deps.verify;
+  const onSessionEnd = deps.onSessionEnd;
+  const onSessionEnded = deps.onSessionEnded;
+  const worktreeManager = deps.worktreeManager;
+  const tokenStore = deps.tokenStore;
+  const credentialMode = deps.credentialMode ?? 'env';
+  const reaper = deps.reaper;
+  const verifyDeadlineMs = deps.verifyDeadlineMs ?? DEFAULT_VERIFY_DEADLINE_MS;
+  const daemonSocket = deps.daemonSocket;
+  const mcpServerCommand = deps.mcpServerCommand;
+  const extraEnv = deps.extraEnv;
+  const useWorkerUid = deps.useWorkerUid ?? false;
+  const agentSocketPath = deps.agentSocketPath;
+  const installHooksForSession = deps.installHooksForSession;
   const timeout = deps.sessionTimeout ?? DEFAULT_SESSION_TIMEOUT;
   const shutdownDrainSeconds = deps.shutdownDrainSeconds ?? 60;
   const inactivityMs = timeout.inactivityMinutes * 60 * 1000;
   const maxLifetimeMs = timeout.maxLifetimeMinutes * 60 * 1000;
   const gracePeriodMs = timeout.gracePeriodAfterMergeSeconds * 1000;
   const registry = createSessionRegistry();
+  // Sessions whose createSession has not settled: counted by hasActiveSessionForRepo.
+  const startingSessions = new Map<string, StartingSession>();
 
-  // Track per-session inactivity timers
-  const inactivityTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /**
+   * Fire the `onSessionEnded` callback just before removing from the registry.
+   * Never throws — logs and swallows any error from the callback.
+   */
+  function fireOnSessionEnded(sessionId: string, repo: string | undefined, reason: string): void {
+    if (onSessionEnded === undefined) return;
+    try {
+      onSessionEnded(sessionId, repo, reason);
+    } catch (e: unknown) {
+      log.error('onSessionEnded callback threw', {
+        sessionId,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }
 
-  // Track per-session max-lifetime timers
-  const lifetimeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  // Log MCP wiring state once at construction (active vs degraded).
+  const mcpWiringActive = daemonSocket !== undefined && mcpServerCommand !== undefined;
+  log.info('MCP session wiring', {
+    active: mcpWiringActive,
+    reason: mcpWiringActive
+      ? 'daemonSocket and mcpServerCommand present'
+      : 'daemonSocket or mcpServerCommand absent — sessions run without MCP tools',
+  });
 
-  // Track per-session grace period timers (set when auto-completion fires)
-  const graceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /**
+   * Build the per-session MCP server entry wrapped in the ACP array form
+   * (`[entry]`), or `undefined` when wiring is not configured. Threaded into
+   * `acp.newSessionWithPrompt` and `acp.loadSession`.
+   */
+  function mcpServersForSession(sessionId: string, capToken: string): McpServerEntry[] | undefined {
+    if (daemonSocket === undefined || mcpServerCommand === undefined) return undefined;
+    // Thread the agent socket (shared) + per-session cap token into the MCP
+    // server env so the per-session MCP relay can authenticate to the agent
+    // socket (agent process isolation, FR-4.5).
+    const isolationEnv: Array<{ name: string; value: string }> = [];
+    if (agentSocketPath !== undefined) {
+      isolationEnv.push({ name: 'AGENT_ROUTER_AGENT_SOCK', value: agentSocketPath });
+    }
+    if (capToken.length > 0) {
+      isolationEnv.push({ name: 'AGENT_ROUTER_CAP_TOKEN', value: capToken });
+    }
+    const mergedExtraEnv = [...(extraEnv ?? []), ...isolationEnv];
+    const entry = buildMcpServerEntry(
+      sessionId,
+      daemonSocket,
+      mcpServerCommand.serverPath,
+      mcpServerCommand.command,
+      mcpServerCommand.args,
+      mergedExtraEnv,
+    );
+    return entry ? [entry] : undefined;
+  }
 
-  // Track per-session completion flags (set when complete_session MCP call is received)
-  const completionFlags = new Set<string>();
+  // Per-session mutable state consolidated into a single Map.
+  // Replaces the prior 4 parallel Maps/Set (inactivityTimers, lifetimeTimers,
+  // graceTimers, completionFlags).
+  const sessionStates = new Map<string, SessionState>();
+
+  // --- Agent process isolation (FR-4) state ---
+  // Per-session capability token for the agent socket.
+  const capTokens = new Map<string, string>();
+  // Session ids currently running under useWorkerUid (for the pkill guard).
+  const workerSessions = new Set<string>();
+
+  /**
+   * Refuse concurrent sessions for a *different* project when useWorkerUid is
+   * on (FR-4.6). Delegates to the exported pure guard against the live
+   * registry. The `force` flag must not bypass this.
+   */
+  function guardConcurrentProjectConflict(newRepo: string | undefined): void {
+    checkConcurrentProjectConflict(
+      newRepo,
+      registry.list().map((h) => ({ sessionId: h.sessionId, repo: h.repo })),
+      useWorkerUid,
+    );
+  }
+
+  /**
+   * Reap stray `agentworker` processes after the LAST active worker session
+   * ends (FR-4.7). The guard is load-bearing: FR-4.6 permits concurrent
+   * same-project sessions, and a blanket uid kill would SIGKILL siblings.
+   * Called only after the ending session has left the worker set.
+   */
+  function maybeReapWorkerProcesses(): void {
+    if (useWorkerUid !== true) return;
+    if (!shouldReapWorkerProcesses(workerSessions.size)) return; // siblings active — never kill
+    execFileAsync('/usr/bin/sudo', ['-n', '/usr/bin/pkill', '-KILL', '-u', 'agentworker']).catch(
+      () => {
+        // non-zero exit is expected when there are no processes to kill
+      },
+    );
+  }
+
+  /**
+   * Tear down per-session isolation state on any terminal transition: forget
+   * the cap token, drop worker-session membership, then (if this was the last
+   * worker session) reap stray `agentworker` processes. Idempotent.
+   */
+  function cleanupIsolationState(sessionId: string): void {
+    capTokens.delete(sessionId);
+    if (workerSessions.delete(sessionId)) {
+      maybeReapWorkerProcesses();
+    }
+  }
+
+
+  /** Get or create a SessionState entry for the given session. */
+  function getOrCreateState(sessionId: string): SessionState {
+    let state = sessionStates.get(sessionId);
+    if (state === undefined) {
+      state = {
+        inactivityTimer: undefined,
+        lifetimeTimer: undefined,
+        graceTimer: undefined,
+        completionFlag: false,
+        completing: false,
+      };
+      sessionStates.set(sessionId, state);
+    }
+    return state;
+  }
+
+  /**
+   * Set or clear the `completing` flag. Clearing never creates state, so a
+   * verify that settles after the session was torn down cannot leak an entry.
+   */
+  function setCompleting(sessionId: string, value: boolean): void {
+    const state = value ? getOrCreateState(sessionId) : sessionStates.get(sessionId);
+    if (state !== undefined) state.completing = value;
+  }
+
+  /** Clear pending wakes for all PRs registered to a session. */
+  function clearPendingWakesForSession(sessionId: string): void {
+    try {
+      const meta = sessionFiles.readMeta(sessionId);
+      for (const pr of meta.prs) {
+        db.clearPendingWake(pr.repo, pr.pr_number);
+      }
+    } catch {
+      // Best effort — meta may not be readable
+    }
+  }
+
+  /** Remove the worktree for a session. Best-effort. */
+  function removeSessionWorktree(sessionId: string): void {
+    if (worktreeManager === undefined) return;
+    try {
+      const meta = sessionFiles.readMeta(sessionId);
+      if (meta.repo !== undefined) {
+        worktreeManager.removeWorktree(meta.repo, sessionId);
+      }
+    } catch {
+      // Best effort — meta may not be readable
+    }
+  }
+
+  /** Max daemon-restart resumes for a shutdown-marked session before it is abandoned. */
+  const MAX_RESTART_RESUMES = 2;
+
+  /** Prompt injected after a successful resume of a shutdown-marked session. */
+  const ROUTER_RESUME_PROMPT =
+    'The daemon restarted while you were working. Check `git status` in your worktree and continue the current item.';
+
+  /** End a session that cannot be resumed on startup as `abandoned/terminated_by_restart`. */
+  function abandonOnRestart(sessionId: string): void {
+    try {
+      sessionFiles.appendStream(sessionId, {
+        ts: new Date().toISOString(),
+        source: 'router',
+        type: 'session_ended',
+        reason: 'terminated_by_restart',
+      });
+      sessionFiles.updateMeta(sessionId, {
+        status: 'abandoned',
+        completed_at: Math.floor(Date.now() / 1000),
+        termination_reason: 'terminated_by_restart',
+      });
+      markTerminalAndNotifyReaper(sessionId);
+    } catch {
+      // Best effort
+    }
+  }
+
+  /**
+   * On a clean shutdown, a session with a kiro_session_id stays `active` and is
+   * stamped with `shutdown_at` so resumeSessions() reloads it on the next start.
+   * Returns false (caller falls back to abandoning) when the session is not
+   * resumable or the stamp cannot be written.
+   */
+  function leaveResumableAtShutdown(handle: SessionHandle): boolean {
+    const { sessionId } = handle;
+    let meta: SessionMeta;
+    try {
+      meta = sessionFiles.readMeta(sessionId);
+    } catch {
+      return false;
+    }
+    if (meta.status !== 'active' || meta.kiro_session_id === undefined || meta.kiro_session_id === '') {
+      return false;
+    }
+    try {
+      sessionFiles.updateMeta(sessionId, { shutdown_at: Math.floor(Date.now() / 1000) });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log.warn('Could not stamp shutdown_at; session will be abandoned', { sessionId, error: msg });
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Drop a shutdown-resumable session from the live registry and kill its agent
+   * process. Deliberately skips onSessionEnded, worktree removal, session_ended
+   * and terminal meta: the session is expected to be reloaded on restart.
+   */
+  function detachResumableSession(handle: SessionHandle, promises: Promise<void>[]): void {
+    const { sessionId } = handle;
+    registry.remove(sessionId);
+    cleanupIsolationState(sessionId);
+    promises.push(
+      handle.acp.kill().catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        log.error('Failed to kill resumable session during shutdown', { sessionId, error: msg });
+      }),
+    );
+    promises.push(handle.eventQueue.shutdown(5).catch(() => {}));
+  }
+
+  /** Set terminal_at on a session's meta and notify the reaper. */
+  function markTerminalAndNotifyReaper(sessionId: string): void {
+    const nowSec = Math.floor(Date.now() / 1000);
+    try {
+      sessionFiles.updateMeta(sessionId, { terminal_at: nowSec });
+    } catch {
+      // Best effort — meta may already have been updated or session might be terminal
+    }
+    reaper?.onSessionTerminal(sessionId);
+    // Agent process isolation (FR-4.7): forget cap token, drop worker-session
+    // membership, and reap stray agentworker processes if this was the last one.
+    cleanupIsolationState(sessionId);
+  }
+
+  /**
+   * End a session whose start failed between acpSpawner returning and
+   * registry.add (Requirement 8.5). Kills the client when there is one, then
+   * writes the same failed-end records as a subprocess exit. Skipped entirely
+   * when the starting entry is already marked aborted, which keeps
+   * abortStartingSessions the only writer for that session. Never throws.
+   */
+  async function endFailedStart(sessionId: string, entry: StartingSession | undefined): Promise<void> {
+    if (entry?.aborted === true) return;
+    if (entry !== undefined) {
+      try {
+        await entry.acp.kill();
+      } catch (err: unknown) {
+        log.error('Failed to kill client after failed start', {
+          sessionId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    try {
+      sessionFiles.appendStream(sessionId, {
+        ts: new Date().toISOString(),
+        source: 'router',
+        type: 'session_ended',
+        reason: 'failed',
+      });
+      sessionFiles.updateMeta(sessionId, {
+        status: 'failed',
+        completed_at: Math.floor(Date.now() / 1000),
+        termination_reason: 'failed',
+      });
+    } catch (err: unknown) {
+      log.error('Failed to write failed-start meta', {
+        sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    try {
+      markTerminalAndNotifyReaper(sessionId);
+      removeSessionWorktree(sessionId);
+    } catch (err: unknown) {
+      log.error('Failed to clean up after failed start', {
+        sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  /**
+   * Abort every starting session (Requirements 8.3, 8.4). Each entry is marked
+   * aborted before its client is killed, so the createSession catch path skips
+   * its writes and this function is the only writer for that session. Each
+   * session then gets session_ended (reason `shutdown`) before its terminal
+   * meta. Never throws.
+   */
+  async function abortStartingSessions(): Promise<void> {
+    const entries = [...startingSessions.entries()];
+    if (entries.length === 0) return;
+    log.info('Aborting starting sessions', { count: entries.length });
+
+    for (const [, entry] of entries) {
+      entry.aborted = true;
+    }
+
+    await Promise.all(
+      entries.map(async ([sessionId, entry]) => {
+        try {
+          await entry.acp.kill();
+        } catch (err: unknown) {
+          log.error('Failed to kill starting session client', {
+            sessionId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }),
+    );
+
+    for (const [sessionId] of entries) {
+      try {
+        sessionFiles.appendStream(sessionId, {
+          ts: new Date().toISOString(),
+          source: 'router',
+          type: 'session_ended',
+          reason: 'shutdown',
+        });
+        sessionFiles.updateMeta(sessionId, {
+          status: 'abandoned',
+          completed_at: Math.floor(Date.now() / 1000),
+          termination_reason: 'shutdown',
+        });
+        markTerminalAndNotifyReaper(sessionId);
+        removeSessionWorktree(sessionId);
+      } catch (err: unknown) {
+        log.error('Failed to end starting session at shutdown', {
+          sessionId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  }
 
   /** Clear all timers for a session. */
   function clearSessionTimers(sessionId: string): void {
-    const inactTimer = inactivityTimers.get(sessionId);
-    if (inactTimer !== undefined) {
-      clearTimeout(inactTimer);
-      inactivityTimers.delete(sessionId);
+    const state = sessionStates.get(sessionId);
+    if (state === undefined) return;
+
+    if (state.inactivityTimer !== undefined) {
+      clearTimeout(state.inactivityTimer);
+      state.inactivityTimer = undefined;
     }
-    const lifeTimer = lifetimeTimers.get(sessionId);
-    if (lifeTimer !== undefined) {
-      clearTimeout(lifeTimer);
-      lifetimeTimers.delete(sessionId);
+    if (state.lifetimeTimer !== undefined) {
+      clearTimeout(state.lifetimeTimer);
+      state.lifetimeTimer = undefined;
     }
-    const graceTimer = graceTimers.get(sessionId);
-    if (graceTimer !== undefined) {
-      clearTimeout(graceTimer);
-      graceTimers.delete(sessionId);
+    if (state.graceTimer !== undefined) {
+      clearTimeout(state.graceTimer);
+      state.graceTimer = undefined;
     }
   }
 
   /** Reset the inactivity timer for a session (called on every notification). */
   function resetInactivityTimer(sessionId: string, acp: ACPClient): void {
-    const existing = inactivityTimers.get(sessionId);
-    if (existing !== undefined) {
-      clearTimeout(existing);
+    const state = getOrCreateState(sessionId);
+
+    if (state.inactivityTimer !== undefined) {
+      clearTimeout(state.inactivityTimer);
     }
 
     const timer = setTimeout(() => {
-      inactivityTimers.delete(sessionId);
+      state.inactivityTimer = undefined;
       if (!registry.has(sessionId)) return;
 
       // Run verification first. If the agent finished its work and just
@@ -208,12 +958,27 @@ export function createSessionManager(deps: {
       void (async () => {
         let verifyResult: VerifyResult | null = null;
         if (verify !== undefined) {
+          setCompleting(sessionId, true);
           try {
-            verifyResult = await verify(sessionId);
+            const deadline = new Promise<'verify_timeout'>((resolve) =>
+              setTimeout(() => resolve('verify_timeout'), verifyDeadlineMs),
+            );
+            const raceResult = await Promise.race([
+              verify(sessionId).then((r) => ({ kind: 'result' as const, value: r })),
+              deadline,
+            ]);
+            if (raceResult === 'verify_timeout') {
+              log.warn('Inactivity-watchdog verify timed out', { sessionId, deadlineMs: verifyDeadlineMs });
+              // Treat as verify-failed — session proceeds to inactivity termination
+            } else {
+              verifyResult = raceResult.value;
+            }
           } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
             log.error('Inactivity-watchdog verify threw', { sessionId, error: msg });
             // Fall through with verifyResult=null → treat as no verifier
+          } finally {
+            setCompleting(sessionId, false);
           }
         }
 
@@ -269,9 +1034,20 @@ export function createSessionManager(deps: {
         }
 
         // Remove from registry before kill to prevent monitorSubprocessExit from overwriting
+        // Fire onSessionEnded before removing so the callback can see final meta
+        const inactivityHandle = registry.get(sessionId);
+        const inactivityReason = (() => {
+          try { return sessionFiles.readMeta(sessionId).termination_reason ?? 'timeout_inactivity'; } catch { return 'timeout_inactivity'; }
+        })();
+        fireOnSessionEnded(sessionId, inactivityHandle?.repo ?? undefined, inactivityReason);
         registry.remove(sessionId);
         clearSessionTimers(sessionId);
-        completionFlags.delete(sessionId);
+        clearPendingWakesForSession(sessionId);
+        removeSessionWorktree(sessionId);
+        sessionStates.delete(sessionId);
+
+        markTerminalAndNotifyReaper(sessionId);
+        onSessionEnd?.(sessionId);
 
         acp.kill().catch((err: unknown) => {
           const msg = err instanceof Error ? err.message : String(err);
@@ -280,7 +1056,7 @@ export function createSessionManager(deps: {
       })();
     }, inactivityMs);
 
-    inactivityTimers.set(sessionId, timer);
+    state.inactivityTimer = timer;
   }
 
   /**
@@ -307,7 +1083,7 @@ export function createSessionManager(deps: {
           if (notification.method === 'session/notification') {
             const params = notification.params as Record<string, unknown> | undefined;
             if (params?.['type'] === 'mcp_call' && params?.['tool'] === 'complete_session') {
-              completionFlags.add(sessionId);
+              getOrCreateState(sessionId).completionFlag = true;
             }
 
             // Track outbound comments from tool call results.
@@ -369,11 +1145,13 @@ export function createSessionManager(deps: {
           const meta = sessionFiles.readMeta(sessionId);
           if (meta.status !== 'active') {
             // Already in terminal state
+            const alreadyTerminalHandle = registry.get(sessionId);
+            fireOnSessionEnded(sessionId, alreadyTerminalHandle?.repo ?? undefined, meta.termination_reason ?? 'unknown');
             registry.remove(sessionId);
             return;
           }
 
-          if (completionFlags.has(sessionId)) {
+          if (sessionStates.get(sessionId)?.completionFlag === true) {
             // Agent completed normally — emit session_ended BEFORE terminal meta
             sessionFiles.appendStream(sessionId, {
               ts: new Date().toISOString(),
@@ -407,8 +1185,18 @@ export function createSessionManager(deps: {
           log.error('Failed to update meta on subprocess exit', { sessionId, error: msg });
         }
 
-        completionFlags.delete(sessionId);
+        sessionStates.delete(sessionId);
+        clearPendingWakesForSession(sessionId);
+        removeSessionWorktree(sessionId);
+        // Fire callback before registry removal so it sees the session is gone
+        const normalExitHandle = registry.get(sessionId);
+        const normalExitReason = (() => {
+          try { return sessionFiles.readMeta(sessionId).termination_reason ?? 'unknown'; } catch { return 'unknown'; }
+        })();
+        fireOnSessionEnded(sessionId, normalExitHandle?.repo ?? undefined, normalExitReason);
         registry.remove(sessionId);
+        markTerminalAndNotifyReaper(sessionId);
+        onSessionEnd?.(sessionId);
       })
       .catch(() => {});
   }
@@ -418,8 +1206,9 @@ export function createSessionManager(deps: {
    * On expiry, SIGTERM → 5s → SIGKILL regardless of activity.
    */
   function enforceMaxLifetime(sessionId: string, acp: ACPClient): void {
+    const state = getOrCreateState(sessionId);
     const timer = setTimeout(() => {
-      lifetimeTimers.delete(sessionId);
+      state.lifetimeTimer = undefined;
       if (!registry.has(sessionId)) return;
 
       log.warn('Session exceeded max lifetime, terminating', {
@@ -450,9 +1239,16 @@ export function createSessionManager(deps: {
       }
 
       // Remove from registry before kill to prevent monitorSubprocessExit from overwriting
+      const maxLifetimeHandle = registry.get(sessionId);
+      fireOnSessionEnded(sessionId, maxLifetimeHandle?.repo ?? undefined, 'timeout_max_lifetime');
       registry.remove(sessionId);
       clearSessionTimers(sessionId);
-      completionFlags.delete(sessionId);
+      clearPendingWakesForSession(sessionId);
+      removeSessionWorktree(sessionId);
+      sessionStates.delete(sessionId);
+
+      markTerminalAndNotifyReaper(sessionId);
+      onSessionEnd?.(sessionId);
 
       acp.kill().catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
@@ -460,54 +1256,167 @@ export function createSessionManager(deps: {
       });
     }, maxLifetimeMs);
 
-    lifetimeTimers.set(sessionId, timer);
+    state.lifetimeTimer = timer;
   }
 
   const manager: SessionManager = {
-    async createSession(originalPrompt: string, repo?: string): Promise<SessionHandle> {
+    async createSession(originalPrompt: string, repo?: string, readRepos?: string[]): Promise<SessionHandle> {
+      // Agent process isolation (FR-4.6): refuse concurrent cross-project
+      // sessions when useWorkerUid is on. The `force` flag does NOT bypass this.
+      guardConcurrentProjectConflict(repo);
+
       const sessionId = crypto.randomUUID();
       const sessionLog = log.child({ sessionId });
+
+      // 0. Resolve Bound_Project from Token_Store when available
+      let boundProject: string | undefined;
+      let boundProjectRepos: string[] | undefined;
+      if (tokenStore !== undefined && repo !== undefined) {
+        const projectName = tokenStore.findProjectByRepo(repo);
+        if (projectName === undefined) {
+          throw new Error(
+            `Cannot create session: repo "${repo}" is not present in any project in the Token_Store`
+          );
+        }
+        const project = tokenStore.getProject(projectName);
+        if (project === undefined) {
+          throw new Error(
+            `Cannot create session: project "${projectName}" not found in Token_Store`
+          );
+        }
+        boundProject = projectName;
+        boundProjectRepos = [...project.repos];
+        sessionLog.info('Bound_Project resolved', {
+          project: projectName,
+          repos: boundProjectRepos,
+          credentialMode,
+        });
+      }
+
+      // 0b. Resolve read_repos from explicit parameter or prompt frontmatter
+      const readReposResult = resolveReadRepos(originalPrompt, readRepos);
+      const boundProjectReadRepos = readReposResult.repos.length > 0
+        ? readReposResult.repos
+        : undefined;
+
+      if (readReposResult.invalid.length > 0) {
+        sessionLog.warn('Invalid read_repos entries ignored', {
+          invalid: readReposResult.invalid,
+        });
+      }
+      if (boundProjectReadRepos !== undefined) {
+        sessionLog.info('read_repos resolved', { read_repos: boundProjectReadRepos });
+      }
 
       // 1. Create session files on disk
       const paths = sessionFiles.createSession(sessionId, originalPrompt);
       if (repo !== undefined) {
         sessionFiles.updateMeta(sessionId, { repo });
       }
+
+      // Write credential metadata to session
+      if (boundProject !== undefined && boundProjectRepos !== undefined) {
+        const credMeta: Partial<SessionMeta> = {
+          bound_project: boundProject,
+          bound_project_repos: boundProjectRepos,
+          credential_mode: credentialMode,
+        };
+        if (boundProjectReadRepos !== undefined) {
+          credMeta.bound_project_read_repos = boundProjectReadRepos;
+        }
+        sessionFiles.updateMeta(sessionId, credMeta);
+      } else if (boundProjectReadRepos !== undefined) {
+        // read_repos can be set even without a bound project (standalone sessions)
+        sessionFiles.updateMeta(sessionId, {
+          bound_project_read_repos: boundProjectReadRepos,
+        });
+      }
       sessionLog.info('Session files created');
+
+      // Record which adapter spawns this session, before the spawn, so a resume
+      // rebuilds the same adapter even if the repo's config changes later.
+      const adapterName = adapterNameFor?.(repo);
+      if (adapterName !== undefined) {
+        sessionFiles.updateMeta(sessionId, { adapter: adapterName });
+      }
 
       // 2. Spawn ACP client. Pass the bound repo so the spawner can inject the
       //    repo-specific GitHub token as GITHUB_TOKEN into the child env.
-      const acp = acpSpawner(sessionId, repo);
+      //    Always generate a per-session capability token for the agent socket
+      //    (available in both modes; agent process isolation FR-4.4/FR-4.5).
+      const capToken = crypto.randomUUID().replace(/-/g, '');
+      capTokens.set(sessionId, capToken);
+      let acp: ACPClient;
+      let handle: SessionHandle;
+      try {
+        acp = acpSpawner(
+          sessionId,
+          repo,
+          {
+            useWorkerUid,
+            capToken,
+            agentSocketPath: agentSocketPath ?? '',
+          },
+          adapterName,
+        );
+        // Count the session as starting until createSession settles (Requirement 8.1, 8.2).
+        startingSessions.set(sessionId, { repo, acp });
 
-      // 3. Initialize ACP handshake
-      await acp.initialize();
-      sessionLog.info('ACP initialized');
+        // 3. Initialize ACP handshake
+        await acp.initialize();
+        sessionLog.info('ACP initialized');
 
-      // 4. Create ACP session and send initial prompt immediately
-      //    Kiro exits if no prompt arrives shortly after session/new,
-      //    so we pipeline both requests to prevent a gap.
-      const acpSessionId = await acp.newSessionWithPrompt(process.cwd(), originalPrompt);
-      sessionLog.info('ACP session created with prompt', { acpSessionId });
+        // 4. Create ACP session and send initial prompt immediately
+        //    Kiro exits if no prompt arrives shortly after session/new,
+        //    so we pipeline both requests to prevent a gap.
+        const acpSessionId = await acp.newSessionWithPrompt(
+          process.cwd(),
+          originalPrompt,
+          mcpServersForSession(sessionId, capToken),
+        );
+        sessionLog.info('ACP session created with prompt', { acpSessionId });
 
-      // 6. Create per-session event queue + worker
-      const eventQueue = createEventQueue();
+        // Persist kiro_session_id for session resumption across daemon restarts
+        sessionFiles.updateMeta(sessionId, { kiro_session_id: acpSessionId });
 
-      // 6b. Create per-session turn queue for serialized prompt delivery
-      const turnQueue = createTurnQueue(acp, sessionFiles, sessionId, log);
+        // 6. Create per-session event queue + worker
+        const eventQueue = createEventQueue();
 
-      // 5. Build handle
-      const handle: SessionHandle = {
-        sessionId,
-        repo,
-        paths,
-        acp,
-        eventQueue,
-        turnQueue,
-        kiroPid: 0, // Will be set if available; subprocess PID is internal to ACPClient
-      };
+        // 6b. Create per-session turn queue for serialized prompt delivery
+        const turnQueue = createTurnQueue(acp, sessionFiles, sessionId, log);
 
-      // 6. Insert into registry
-      registry.add(handle);
+        // 5. Build handle
+        handle = {
+          sessionId,
+          repo,
+          paths,
+          acp,
+          eventQueue,
+          turnQueue,
+          kiroPid: 0, // Will be set if available; subprocess PID is internal to ACPClient
+          boundProject,
+          boundProjectRepos,
+        };
+
+        // Shutdown may have aborted this start while newSessionWithPrompt was
+        // pending; never register a session that abortStartingSessions ended.
+        if (startingSessions.get(sessionId)?.aborted === true) {
+          throw new Error('session start aborted at shutdown');
+        }
+
+        // 6. Insert into registry
+        registry.add(handle);
+      } catch (err: unknown) {
+        await endFailedStart(sessionId, startingSessions.get(sessionId));
+        throw err;
+      } finally {
+        startingSessions.delete(sessionId);
+      }
+
+      // Track worker sessions for the pkill guard (FR-4.7).
+      if (useWorkerUid) {
+        workerSessions.add(sessionId);
+      }
 
       // 7. Append session_started stream entry
       sessionFiles.appendStream(sessionId, {
@@ -535,6 +1444,18 @@ export function createSessionManager(deps: {
       // 10. Start inactivity timer and max-lifetime timer
       resetInactivityTimer(sessionId, acp);
       enforceMaxLifetime(sessionId, acp);
+
+      // 11. Install adapter hooks (e.g. KiroAdapter writes ~/.kiro/agents/agent-router.json).
+      //     Fire-and-forget — best-effort. A hook installation failure never prevents the
+      //     session from being returned to the caller; the ACP fallback handles verification.
+      if (installHooksForSession !== undefined) {
+        void installHooksForSession(sessionId).catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          sessionLog.warn('installHooksForSession failed (session proceeds without hooks)', {
+            error: msg,
+          });
+        });
+      }
 
       sessionLog.info('Session created');
       return handle;
@@ -657,7 +1578,13 @@ export function createSessionManager(deps: {
       // the agent's reason directly — that's the only signal we have.
       let verifierWroteTerminal = false;
       if (verify !== undefined) {
-        const result = await verify(sessionId);
+        setCompleting(sessionId, true);
+        let result: VerifyResult;
+        try {
+          result = await verify(sessionId);
+        } finally {
+          setCompleting(sessionId, false);
+        }
         if (result.verified) {
           verifierWroteTerminal = true;
         } else if (result.reason === 'prs_still_open') {
@@ -669,7 +1596,10 @@ export function createSessionManager(deps: {
       }
 
       // Mark completion so monitorSubprocessExit knows this was intentional
-      completionFlags.add(sessionId);
+      getOrCreateState(sessionId).completionFlag = true;
+
+      // Clear pending wakes for this session's PRs
+      clearPendingWakesForSession(sessionId);
 
       // Append session_ended stream entry BEFORE writing terminal meta
       try {
@@ -698,11 +1628,14 @@ export function createSessionManager(deps: {
         }
       }
 
+      markTerminalAndNotifyReaper(sessionId);
+      onSessionEnd?.(sessionId);
+
       // Suppress inactivity timer — replace with grace period timer
-      const inactTimer = inactivityTimers.get(sessionId);
-      if (inactTimer !== undefined) {
-        clearTimeout(inactTimer);
-        inactivityTimers.delete(sessionId);
+      const state = getOrCreateState(sessionId);
+      if (state.inactivityTimer !== undefined) {
+        clearTimeout(state.inactivityTimer);
+        state.inactivityTimer = undefined;
       }
 
       log.info('Session auto-completed, starting grace period', {
@@ -713,15 +1646,20 @@ export function createSessionManager(deps: {
 
       // Start grace period timer — after it expires, kill the subprocess cleanly
       const graceTimer = setTimeout(() => {
-        graceTimers.delete(sessionId);
+        state.graceTimer = undefined;
         if (!registry.has(sessionId)) return;
 
         log.info('Grace period expired, terminating session', { sessionId });
 
         // Remove from registry before kill to prevent monitorSubprocessExit from overwriting
+        const graceReason = (() => {
+          try { return sessionFiles.readMeta(sessionId).termination_reason ?? 'unknown'; } catch { return 'unknown'; }
+        })();
+        fireOnSessionEnded(sessionId, handle.repo ?? undefined, graceReason);
         registry.remove(sessionId);
         clearSessionTimers(sessionId);
-        completionFlags.delete(sessionId);
+        removeSessionWorktree(sessionId);
+        sessionStates.delete(sessionId);
 
         handle.acp.kill().catch((err: unknown) => {
           const msg = err instanceof Error ? err.message : String(err);
@@ -729,10 +1667,10 @@ export function createSessionManager(deps: {
         });
       }, gracePeriodMs);
 
-      graceTimers.set(sessionId, graceTimer);
+      state.graceTimer = graceTimer;
     },
 
-    async terminateSession(sessionId: string, reason: 'terminated_cli' | 'terminated_web' = 'terminated_cli', actor: string = 'local'): Promise<void> {
+    async terminateSession(sessionId: string, reason: 'terminated_cli' | 'terminated_web' | 'killed_by_operator' = 'terminated_cli', actor: string = 'local'): Promise<void> {
       const handle = registry.get(sessionId);
       if (handle === undefined) {
         throw new Error(`No active session found: ${sessionId}`);
@@ -741,9 +1679,16 @@ export function createSessionManager(deps: {
       // Clear all timers
       clearSessionTimers(sessionId);
 
+      // Clear pending wakes for this session's PRs
+      clearPendingWakesForSession(sessionId);
+
+      // Clean up worktree
+      removeSessionWorktree(sessionId);
+
       // Remove from registry first to prevent monitorSubprocessExit from double-updating
+      fireOnSessionEnded(sessionId, handle.repo ?? undefined, reason);
       registry.remove(sessionId);
-      completionFlags.delete(sessionId);
+      sessionStates.delete(sessionId);
 
       // Kill the subprocess: SIGTERM → 5s → SIGKILL
       await handle.acp.kill();
@@ -775,34 +1720,208 @@ export function createSessionManager(deps: {
       // Shutdown the per-session event queue
       await handle.eventQueue.shutdown(5);
 
+      markTerminalAndNotifyReaper(sessionId);
+      onSessionEnd?.(sessionId);
+
       log.info('Session terminated', { sessionId, reason, actor });
+    },
+
+    handleVerifiedMerged(sessionId: string): void {
+      if (!registry.has(sessionId)) return;
+      const state = sessionStates.get(sessionId);
+      if (state?.completing === true) return;
+      // A grace timer means completeSession already ran; don't end it twice.
+      if (state?.graceTimer !== undefined) return;
+      manager.completeSession(sessionId, 'merged').catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        log.error('handleVerifiedMerged: completeSession failed', { sessionId, error: msg });
+      });
     },
 
     getActiveSession(sessionId: string): SessionHandle | null {
       return registry.get(sessionId) ?? null;
     },
 
-    hasActiveSessionForRepo(repo: string): boolean {
-      return registry.list().some((h) => h.repo === repo);
+    // --- Agent process isolation (FR-4) ---
+
+    setCapToken(sessionId: string, token: string): void {
+      capTokens.set(sessionId, token);
     },
 
+    validateCapToken(sessionId: string, token: string): boolean {
+      const stored = capTokens.get(sessionId);
+      if (stored === undefined || stored.length === 0) return false;
+      if (typeof token !== 'string' || token.length === 0) return false;
+      const a = Buffer.from(stored);
+      const b = Buffer.from(token);
+      if (a.length !== b.length) return false;
+      return crypto.timingSafeEqual(a, b);
+    },
+
+    getSessionRepo(sessionId: string): string | undefined {
+      const handle = registry.get(sessionId);
+      if (handle !== undefined) return handle.repo ?? undefined;
+      // Fall back to on-disk meta for sessions not in the live registry.
+      try {
+        return sessionFiles.readMeta(sessionId).repo ?? undefined;
+      } catch {
+        return undefined;
+      }
+    },
+
+    getSessionReadRepos(sessionId: string): string[] {
+      try {
+        return sessionFiles.readMeta(sessionId).bound_project_read_repos ?? [];
+      } catch {
+        return [];
+      }
+    },
+
+    getWorktreePath(sessionId: string): string | undefined {
+      try {
+        return sessionFiles.readMeta(sessionId).worktree_path ?? undefined;
+      } catch {
+        return undefined;
+      }
+    },
+
+    getActiveWorkerSessionCount(): number {
+      return workerSessions.size;
+    },
+
+    hasActiveSessionForRepo(repo: string): boolean {
+      if (registry.list().some((h) => h.repo === repo)) return true;
+      for (const entry of startingSessions.values()) {
+        if (entry.repo === repo) return true;
+      }
+      return false;
+    },
+
+    async resumeSessions(): Promise<{ resumed: number; terminated: number }> {
+      const allSessions = sessionFiles.listSessions();
+      const activeSessions = allSessions.filter((s) => s.status === 'active');
+      let resumed = 0;
+      let terminated = 0;
+
+      for (const meta of activeSessions) {
+        const sessionId = meta.session_id;
+        const kiroSessionId = meta.kiro_session_id;
+        const shutdownMarked = typeof meta.shutdown_at === 'number';
+
+        if (kiroSessionId === undefined || kiroSessionId === '') {
+          // No kiro_session_id — cannot resume, mark terminated
+          log.warn('Cannot resume session: no kiro_session_id', { sessionId });
+          abandonOnRestart(sessionId);
+          terminated++;
+          continue;
+        }
+
+        if (shutdownMarked && (meta.resume_count ?? 0) >= MAX_RESTART_RESUMES) {
+          log.warn('Abandoning session: restart-resume limit reached', {
+            sessionId,
+            resumeCount: meta.resume_count,
+          });
+          abandonOnRestart(sessionId);
+          terminated++;
+          continue;
+        }
+
+        // Attempt to resume via session/load
+        try {
+          // FR-4.6: refuse to resume into a cross-project concurrent session.
+          guardConcurrentProjectConflict(meta.repo);
+          const capToken = crypto.randomUUID().replace(/-/g, '');
+          capTokens.set(sessionId, capToken);
+          const acp = acpSpawner(
+            sessionId,
+            meta.repo,
+            {
+              useWorkerUid,
+              capToken,
+              agentSocketPath: agentSocketPath ?? '',
+            },
+            meta.adapter,
+          );
+          await acp.initialize();
+          await acp.loadSession(kiroSessionId, mcpServersForSession(sessionId, capToken));
+
+          // Shutdown-marked resume: count it and clear the marker before the session goes live
+          if (shutdownMarked) {
+            sessionFiles.updateMeta(sessionId, {
+              resume_count: (meta.resume_count ?? 0) + 1,
+              shutdown_at: null,
+            });
+          }
+
+          // Rebuild session handle
+          const paths = sessionFiles.getSessionPaths(sessionId);
+
+          const eventQueue = createEventQueue();
+          const turnQueue = createTurnQueue(acp, sessionFiles, sessionId, log);
+
+          const handle: SessionHandle = {
+            sessionId,
+            repo: meta.repo,
+            paths,
+            acp,
+            eventQueue,
+            turnQueue,
+            kiroPid: 0,
+            boundProject: meta.bound_project,
+            boundProjectRepos: meta.bound_project_repos,
+          };
+
+          registry.add(handle);
+          if (useWorkerUid) {
+            workerSessions.add(sessionId);
+          }
+          startNotificationConsumer(sessionId, acp);
+          monitorSubprocessExit(sessionId, acp);
+          resetInactivityTimer(sessionId, acp);
+          enforceMaxLifetime(sessionId, acp);
+
+          log.info('Session resumed after restart', { sessionId, kiroSessionId });
+          resumed++;
+
+          if (shutdownMarked) {
+            // Fire-and-forget: enqueue resolves only after the agent finishes the turn,
+            // and startup must not block on it.
+            turnQueue.enqueue(ROUTER_RESUME_PROMPT, 'router').catch((err: unknown) => {
+              const msg = err instanceof Error ? err.message : String(err);
+              log.warn('Resume prompt delivery failed', { sessionId, error: msg });
+            });
+          }
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          log.warn('Failed to resume session, marking terminated_by_restart', { sessionId, error: msg });
+          abandonOnRestart(sessionId);
+          terminated++;
+        }
+      }
+
+      return { resumed, terminated };
+    },
+
+    abortStartingSessions,
+
     async shutdown(): Promise<void> {
+      // Abort starting sessions first, before the early return for an empty
+      // registry, so a second signal (forced exit) kills a still-starting client.
+      await abortStartingSessions();
+
       const activeSessions = registry.list();
       log.info('Shutting down session manager', { activeCount: activeSessions.length });
 
+      // Shut down the reaper first (cancel pending timers, stop sweep)
+      reaper?.shutdown();
+
       // Clear all timers
-      for (const [, timer] of inactivityTimers) {
-        clearTimeout(timer);
+      for (const [, state] of sessionStates) {
+        if (state.inactivityTimer !== undefined) clearTimeout(state.inactivityTimer);
+        if (state.lifetimeTimer !== undefined) clearTimeout(state.lifetimeTimer);
+        if (state.graceTimer !== undefined) clearTimeout(state.graceTimer);
       }
-      inactivityTimers.clear();
-      for (const [, timer] of lifetimeTimers) {
-        clearTimeout(timer);
-      }
-      lifetimeTimers.clear();
-      for (const [, timer] of graceTimers) {
-        clearTimeout(timer);
-      }
-      graceTimers.clear();
+      sessionStates.clear();
 
       if (activeSessions.length === 0) {
         log.info('Session manager shutdown complete');
@@ -829,8 +1948,15 @@ export function createSessionManager(deps: {
       const idlePromises: Promise<void>[] = [];
       for (const handle of idle) {
         const { sessionId } = handle;
+        if (leaveResumableAtShutdown(handle)) {
+          detachResumableSession(handle, idlePromises);
+          continue;
+        }
+        fireOnSessionEnded(sessionId, handle.repo ?? undefined, 'shutdown');
         registry.remove(sessionId);
-        completionFlags.delete(sessionId);
+        sessionStates.delete(sessionId);
+        cleanupIsolationState(sessionId);
+        removeSessionWorktree(sessionId);
 
         // Emit session_ended BEFORE writing terminal meta
         try {
@@ -904,8 +2030,22 @@ export function createSessionManager(deps: {
       const busyPromises: Promise<void>[] = [];
       for (const handle of busy) {
         const { sessionId } = handle;
+        if (leaveResumableAtShutdown(handle)) {
+          detachResumableSession(handle, busyPromises);
+          continue;
+        }
+        // Determine the termination reason for the callback
+        const busyShutdownReason = (() => {
+          try {
+            const m = sessionFiles.readMeta(sessionId);
+            return m.termination_reason ?? 'daemon_shutdown';
+          } catch { return 'daemon_shutdown'; }
+        })();
+        fireOnSessionEnded(sessionId, handle.repo ?? undefined, busyShutdownReason);
         registry.remove(sessionId);
-        completionFlags.delete(sessionId);
+        sessionStates.delete(sessionId);
+        cleanupIsolationState(sessionId);
+        removeSessionWorktree(sessionId);
 
         // Check if the session already reached terminal state during drain
         try {

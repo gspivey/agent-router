@@ -48,13 +48,10 @@ Testing discipline: Production code tasks are not complete until their Tier 2 te
     - _Requirements: 15.1, 15.2, 15.3, 15.4, 15.5, 15.6_
   - [x] 3.3 Implement `loadConfig` — read `./config.json`, parse JSON (throw `FatalError` on missing/invalid), call `resolveEnvValues`, call `validateConfig`, return typed `AgentRouterConfig`
     - _Requirements: 1.1, 1.3_
-  - [ ]* 3.4 Write property test for ENV: value resolution
-    - **Property 1: ENV: Value Resolution**
-    - **Validates: Requirements 1.2**
-  - [ ]* 3.5 Write property test for configuration validation
+  - [x]* 3.5 Write property test for configuration validation
     - **Property 12: Configuration Validation**
     - **Validates: Requirements 15.1, 15.2, 15.3, 15.4**
-  - [ ]* 3.6 Write unit tests for config error paths
+  - [x]* 3.6 Write unit tests for config error paths
     - Test missing config file throws FatalError
     - Test invalid JSON throws FatalError
     - Test missing env var throws FatalError with variable name
@@ -67,13 +64,13 @@ Testing discipline: Production code tasks are not complete until their Tier 2 te
     - _Requirements: 17.1, 17.2, 17.6_
   - [x] 4.2 Implement secret filtering — ensure no log entry contains `webhookSecret`, resolved ENV values, or common secret patterns
     - _Requirements: 17.5_
-  - [ ]* 4.3 Write property test for log entry structure
+  - [x]* 4.3 Write property test for log entry structure
     - **Property 13: Log Entry Structure**
     - **Validates: Requirements 17.1, 17.2, 17.3, 17.4**
-  - [ ]* 4.4 Write property test for no secrets in log output
+  - [x]* 4.4 Write property test for no secrets in log output
     - **Property 14: No Secrets in Log Output**
     - **Validates: Requirements 17.5**
-  - [ ]* 4.5 Write property test for log level filtering
+  - [x]* 4.5 Write property test for log level filtering
     - **Property 15: Log Level Filtering**
     - **Validates: Requirements 17.6**
 
@@ -86,13 +83,13 @@ Testing discipline: Production code tasks are not complete until their Tier 2 te
     - _Requirements: 11.3_
   - [x] 5.1d Implement `composeCronTaskPrompt` — pure function taking (task, repo, roadmapPath) returning structured prompt string
     - _Requirements: 11.4_
-  - [ ]* 5.2a Property test for `composeCheckRunPrompt` completeness
+  - [x]* 5.2a Property test for `composeCheckRunPrompt` completeness
     - Validates: Requirements 11.1
-  - [ ]* 5.2b Property test for `composeReviewCommentPrompt` completeness
+  - [x]* 5.2b Property test for `composeReviewCommentPrompt` completeness
     - Validates: Requirements 11.2
-  - [ ]* 5.2c Property test for `composeCommandTriggerPrompt` completeness and `/agent` stripping
+  - [x]* 5.2c Property test for `composeCommandTriggerPrompt` completeness and `/agent` stripping
     - Validates: Requirements 11.3
-  - [ ]* 5.2d Property test for `composeCronTaskPrompt` completeness
+  - [x]* 5.2d Property test for `composeCronTaskPrompt` completeness
     - Validates: Requirements 11.4
 
 - [x] 6. Roadmap parsing (`roadmap.ts`)
@@ -102,29 +99,29 @@ Testing discipline: Production code tasks are not complete until their Tier 2 te
     - _Requirements: 14.3_
   - [x] 6.3 Implement `markTaskChecked(content: string, taskLine: number): string` — return updated content with target line's `[ ]` replaced by `[x]`, preserving all other content
     - _Requirements: 14.5_
-  - [ ]* 6.4 Property test for roadmap task parsing
+  - [x]* 6.4 Property test for roadmap task parsing
     - Validates: Requirements 14.1, 14.2, 14.3
-  - [ ]* 6.5 Property test for parse/reconstruct round-trip
+  - [x]* 6.5 Property test for parse/reconstruct round-trip
     - Validates: Requirements 14.5
   - Note: roadmap.ts is consumed by the agent during its prompt, not by the daemon itself. The daemon ships it as a utility library.
 
 - [x] 7. Checkpoint — Ensure all tests pass
   - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 8. Wake policy and event routing (`router.ts`)
+- [x] 8. Wake policy and event routing (`router.ts`)
   - [x] 8.1 Implement `filterEventType` — classify events as wakeable per the three patterns: `check_run` completed+failure, `pull_request_review_comment` created, `issue_comment` created with `/agent` command trigger matching `^/agent(\s|$)`
     - _Requirements: 6.1, 6.2, 6.3, 6.4_
   - [x] 8.2 Implement `resolvePRNumber` — extract PR number from payload per event type: `pull_request.number` for review comments, `issue.number` for issue comments (with `issue.pull_request` presence check), first entry of `check_run.pull_requests` for check runs; return null on failure
     - _Requirements: 7.1, 7.2, 7.3, 7.4, 7.5, 7.6_
   - [x] 8.3 Implement `evaluateWakePolicy` — orchestrate the pipeline: filter event type → resolve PR → lookup session in DB → check rate limit via `db.tryAcquireWakeSlot`; return `WakeDecision` with reason string for logging
     - _Requirements: 6.4, 8.1, 8.2, 9.1, 9.2, 9.3_
-  - [ ]* 8.4 Write property test for event type filtering
+  - [x]* 8.4 Write property test for event type filtering
     - **Property 6: Event Type Filtering**
     - **Validates: Requirements 6.1, 6.2, 6.3, 6.4**
-  - [ ]* 8.5 Write property test for PR number resolution
+  - [x]* 8.5 Write property test for PR number resolution
     - **Property 7: PR Number Resolution**
     - **Validates: Requirements 7.1, 7.2, 7.3, 7.4, 7.5**
-  - [ ] 8.6 Tier 2 test sending each wakeable event type through fake GitHub
+  - [x] 8.6 Tier 2 test sending each wakeable event type through fake GitHub
     - _Requirements: 6.1, 6.2, 6.3, 24.6_
 
 - [x] 9. SQLite database layer (`db.ts`)
@@ -136,13 +133,13 @@ Testing discipline: Production code tasks are not complete until their Tier 2 te
     - _Requirements: 8.1, 8.2, 9.1, 9.2, 9.3, 9.4_
   - [x] 9.2c Implement lifecycle helpers — `walCheckpoint`, `shutdown` (checkpoint + close)
     - _Requirements: 16.4_
-  - [ ]* 9.3 Write property test for event storage round-trip
+  - [x]* 9.3 Write property test for event storage round-trip
     - **Property 4: Event Storage Round-Trip**
     - **Validates: Requirements 4.1, 4.2**
-  - [ ]* 9.4 Write property test for atomic rate limit acquisition
+  - [x]* 9.4 Write property test for atomic rate limit acquisition
     - **Property 8: Atomic Rate Limit Acquisition**
     - **Validates: Requirements 9.1, 9.2, 9.3, 9.4**
-  - [ ]* 9.5 Write unit tests for stale event cleanup and session lookup
+  - [x]* 9.5 Write unit tests for stale event cleanup and session lookup
     - Test `markStaleEvents` marks old unprocessed events
     - Test `findSession` returns null when no session exists
     - _Requirements: 5.3, 8.2_
@@ -150,7 +147,7 @@ Testing discipline: Production code tasks are not complete until their Tier 2 te
 - [x] 10. Event queue (`queue.ts`)
   - [x] 10.1 Implement `createEventQueue` — array-based FIFO queue with `enqueue`, `startWorker` (sequential async processor), `shutdown` (wait for in-flight event up to timeout), and `length` getter
     - _Requirements: 5.1, 5.2, 5.4_
-  - [ ]* 10.2 Write property test for FIFO queue ordering
+  - [x]* 10.2 Write property test for FIFO queue ordering
     - **Property 5: FIFO Queue Ordering**
     - **Validates: Requirements 5.1**
 
@@ -167,19 +164,19 @@ Testing discipline: Production code tasks are not complete until their Tier 2 te
     - _Requirements: 18.7, 20.3, 20.4, 20.5, 20.6, 20.7_
   - [x] 11.6 Implement `readMeta`, `listSessions`, `sessionExists` helpers
     - _Requirements: 20.1, 21.4_
-  - [ ]* 11.7 Write property test for stream entry structure
+  - [x]* 11.7 Write property test for stream entry structure
     - **Property 16: Stream Entry Structure**
     - **Validates: Requirements 19.1, 19.2**
-  - [ ]* 11.8 Write property test for meta file atomic writes
+  - [x]* 11.8 Write property test for meta file atomic writes
     - **Property 17: Meta File Atomic Writes**
     - **Validates: Requirements 18.7**
-  - [ ]* 11.9 Write property test for session status transitions
+  - [x]* 11.9 Write property test for session status transitions
     - **Property 18: Session Status Transitions**
     - **Validates: Requirements 20.4, 20.5, 20.6, 20.7**
-  - [ ]* 11.10 Write property test for prompt log completeness
+  - [x]* 11.10 Write property test for prompt log completeness
     - **Property 19: Prompt Log Completeness**
     - **Validates: Requirements 19.7**
-  - [ ]* 11.11 Write unit tests for session file edge cases
+  - [x]* 11.11 Write unit tests for session file edge cases
     - Test session directory creation failure returns error
     - Test no secrets in stream entries
     - Test meta.json initial state
@@ -197,13 +194,13 @@ Testing discipline: Production code tasks are not complete until their Tier 2 te
     - _Requirements: 2.2, 2.3_
   - [x] 13.3 Implement `verifySignature` — HMAC-SHA256 comparison using `crypto.timingSafeEqual`; return false on missing/malformed signature header
     - _Requirements: 3.1, 3.2, 3.3_
-  - [ ]* 13.4 Write property test for HMAC-SHA256 verification correctness
+  - [x]* 13.4 Write property test for HMAC-SHA256 verification correctness
     - **Property 3: HMAC-SHA256 Verification Correctness**
     - **Validates: Requirements 3.1, 3.3**
-  - [ ]* 13.5 Write property test for unknown paths returning 404
+  - [x]* 13.5 Write property test for unknown paths returning 404
     - **Property 2: Unknown Paths Return 404**
     - **Validates: Requirements 2.2**
-  - [ ]* 13.6 Write unit tests for HTTP routing edge cases
+  - [x]* 13.6 Write unit tests for HTTP routing edge cases
     - Test 405 for GET, PUT, DELETE, PATCH on `/webhook` with `Allow: POST` header
     - Test 401 for missing `X-Hub-Signature-256` header
     - _Requirements: 2.3, 3.2_
@@ -213,7 +210,7 @@ Testing discipline: Production code tasks are not complete until their Tier 2 te
 - [x] 14. ACP client (`acp.ts`)
   - [x] 14.1a Implement subprocess wrapper — `spawnACPClient` wrapping `child_process.spawn` with stdio `['pipe', 'pipe', 'inherit']`, stderr line capture, process-level `close()` and `kill()` primitives
     - _Requirements: 10.1, 10.3, 10.9_
-  - [ ] 14.1b Implement JSON-RPC 2.0 framing layer — newline-delimited read/write over subprocess stdio, request/response correlation by id, expose notifications as `AsyncIterable<ACPNotification>`
+  - [x] 14.1b Implement JSON-RPC 2.0 framing layer — newline-delimited read/write over subprocess stdio, request/response correlation by id, expose notifications as `AsyncIterable<ACPNotification>`
     - _Requirements: 10.7_
   - [x] 14.2 Implement `initialize` — send ACP `initialize` request with `protocolVersion: 1` and client capabilities `['fs.readTextFile', 'fs.writeTextFile', 'terminal']`; handle version mismatch by closing subprocess
     - _Requirements: 10.2, 10.4_
@@ -223,7 +220,7 @@ Testing discipline: Production code tasks are not complete until their Tier 2 te
     - _Requirements: 10.5_
   - [x] 14.5 Implement stderr line capture — translate each stderr line into a StreamEntry with source: "agent", type: "stderr"
     - _Requirements: 10.13_
-  - [ ]* 14.6 Write unit tests for ACP error paths
+  - [x]* 14.6 Write unit tests for ACP error paths
     - Test protocol version mismatch handling
     - Test spawn failure handling
     - Test non-zero exit code handling
@@ -246,7 +243,7 @@ Testing discipline: Production code tasks are not complete until their Tier 2 te
     - _Requirements: 10.8, 19.1_
   - [x] 15.5b Implement completion detection — subprocess exit 0 after `complete_session` MCP call → update meta.json to status: "completed"
     - _Requirements: 20.4_
-  - [ ] 15.5c Implement failure detection and timeout enforcement — subprocess crash/non-zero exit → status: "failed"; 10-minute max wake duration, on expiry SIGTERM → 5s → SIGKILL
+  - [x] 15.5c Implement failure detection and timeout enforcement — subprocess crash/non-zero exit → status: "failed"; 10-minute max wake duration, on expiry SIGTERM → 5s → SIGKILL
     - _Requirements: 10.11, 10.12, 20.5_
   - [x] 15.6 Implement `shutdown` — update all active sessions' `meta.json` to `status: "abandoned"`, terminate subprocesses
     - _Requirements: 16.7_
@@ -256,9 +253,9 @@ Testing discipline: Production code tasks are not complete until their Tier 2 te
 - [x] 16. CLI IPC server (`cli-server.ts`)
   - [x] 16.1a Implement socket listener and NDJSON request framing — Unix domain socket at `<root>/sock`, accept one connection at a time, parse NDJSON requests; implement read-only op `list_sessions`
     - _Requirements: 21.1, 21.2, 21.4_
-  - [ ] 16.1b Implement mutation ops — `new_session`, `inject_prompt`, `terminate_session`
+  - [x] 16.1b Implement mutation ops — `new_session`, `inject_prompt`, `terminate_session`
     - _Requirements: 21.3, 21.5, 21.7_
-  - [ ]* 16.2 Write unit tests for CLI IPC ops
+  - [x]* 16.2 Write unit tests for CLI IPC ops
     - Test new_session returns session_id and paths
     - Test list_sessions returns sorted SessionMeta array
     - Test terminate_session returns ok
@@ -270,9 +267,9 @@ Testing discipline: Production code tasks are not complete until their Tier 2 te
 - [x] 17. MCP server (`mcp-server.ts`)
   - [x] 17.1a Implement MCP server plumbing and read-only tool — read `AGENT_ROUTER_SESSION_ID` from env, connect to daemon socket, implement MCP JSON-RPC handler, expose `session_status` tool
     - _Requirements: 21.1_
-  - [ ] 17.1b Implement mutation tools — `register_pr` and `complete_session`
+  - [x] 17.1b Implement mutation tools — `register_pr` and `complete_session`
     - _Requirements: 20.3, 20.4_
-  - [ ]* 17.2 Write unit tests for MCP tool dispatch
+  - [x]* 17.2 Write unit tests for MCP tool dispatch
     - Test register_pr, session_status, complete_session return expected results
     - _Requirements: 20.3_
   - [x] 17.3 Tier 2 test for register_pr
@@ -306,7 +303,7 @@ Testing discipline: Production code tasks are not complete until their Tier 2 te
     - _Requirements: 1.1, 5.3, 12.1, 12.2, 12.3_
   - [x] 19.1b Implement session infrastructure startup — create session files root → create session manager → wire per-session event queue factory
     - _Requirements: 18.1, 18.2_
-  - [ ] 19.1c Implement server surfaces startup — bind Hono HTTP server → start CLI IPC server on Unix socket → register cron jobs if retained
+  - [x] 19.1c Implement server surfaces startup — bind Hono HTTP server → start CLI IPC server on Unix socket → register cron jobs if retained
     - _Requirements: 1.1, 13.1, 13.2, 21.1_
   - [x] 19.2 Wire webhook event processing: on dequeue, run `evaluateWakePolicy` → if wake, compose prompt → call `sessionMgr.injectPrompt` → update event row with `processed_at` and `wake_triggered`
     - _Requirements: 3.4, 4.3, 6.4, 8.3, 9.4, 10.7_
@@ -340,7 +337,7 @@ Testing discipline: Production code tasks are not complete until their Tier 2 te
     - _Requirements: 21.5_
   - [x] 21.9 Implement CLI SIGINT handling — on Ctrl-C during tail, stop file watching and exit 0; session continues
     - _Requirements: 21.13_
-  - [ ]* 21.10 Unit tests for pretty-print formatting and flag handling
+  - [x]* 21.10 Unit tests for pretty-print formatting and flag handling
   - [x] 21.11 Tier 2 test invoking CLI as subprocess
     - _Requirements: 21.3, 21.4, 21.5, 24.6_
 

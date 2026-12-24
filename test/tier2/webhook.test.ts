@@ -40,12 +40,22 @@ function makeDb(): Database {
     markStaleEvents: vi.fn(),
     findSession: vi.fn(() => null),
     tryAcquireWakeSlot: vi.fn(() => false),
+    getLastWakedAt: vi.fn(() => null),
     insertSession: vi.fn(),
     insertOutboundComment: vi.fn(),
     isOutboundComment: vi.fn(() => false),
     pruneOutboundComments: vi.fn(),
+    upsertPendingWake: vi.fn(),
+    getDuePendingWakes: vi.fn(() => []),
+    clearPendingWake: vi.fn(),
+    getEventById: vi.fn(() => undefined),
+    getCronState: vi.fn(() => null),
+    setCronPaused: vi.fn(),
+    getAllCronStates: vi.fn(() => []),
     walCheckpoint: vi.fn(),
     shutdown: vi.fn(() => Promise.resolve()),
+    setLastFiredAt: vi.fn(),
+    raw: (() => ({})) as unknown as Database['raw'],
   };
 }
 

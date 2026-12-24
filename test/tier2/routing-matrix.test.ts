@@ -58,12 +58,22 @@ function makeDb(state: DbState = {}): Database {
     markStaleEvents: vi.fn(),
     findSession: vi.fn(() => state.session ?? null),
     tryAcquireWakeSlot: vi.fn(() => state.rateLimitAllow ?? true),
+    getLastWakedAt: vi.fn(() => null),
     insertSession: vi.fn(),
     insertOutboundComment: vi.fn(),
     isOutboundComment: vi.fn((id: number) => outbound.has(id)),
     pruneOutboundComments: vi.fn(),
+    upsertPendingWake: vi.fn(),
+    getDuePendingWakes: vi.fn(() => []),
+    clearPendingWake: vi.fn(),
+    getEventById: vi.fn(() => undefined),
+    getCronState: vi.fn(() => null),
+    setCronPaused: vi.fn(),
+    getAllCronStates: vi.fn(() => []),
     walCheckpoint: vi.fn(),
     shutdown: vi.fn(() => Promise.resolve()),
+    setLastFiredAt: vi.fn(),
+    raw: (() => ({})) as unknown as Database['raw'],
   };
 }
 
@@ -78,6 +88,12 @@ const config: AgentRouterConfig = {
   controlPort: 3100,
   bindPublic: false,
   shutdownDrainSeconds: 60,
+  credentialMode: 'env',
+    reaper: { enabled: false, gracePeriodMinutes: 60, retentionDays: 30, agentRunsDir: '/tmp/agent-runs', sweepIntervalMinutes: 15 },
+    idleTimeoutSeconds: 900,
+    setupTimeoutSeconds: 120,
+    taskTranscript: { archiveGraceMinutes: 60, retentionDays: 90, sweepIntervalMinutes: 30 },
+    roadmap: { scanIntervalMinutes: 15 },
 };
 
 const SESSION_FOR_PR: Session = {

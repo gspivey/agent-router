@@ -4,7 +4,8 @@
   "description": "Single-user daemon bridging GitHub events to ACP-compatible coding agents",
   "type": "module",
   "bin": {
-    "agent-router": "bin/agent-router.mjs"
+    "agent-router": "bin/agent-router.mjs",
+    "agent-router-mcp": "bin/agent-router-mcp.mjs"
   },
   "scripts": {
     "start": "node --import tsx/esm src/index.ts",
@@ -13,22 +14,32 @@
     "test": "vitest run --project tier1 --project tier2",
     "test:watch": "vitest --project tier1",
     "test:integration": "vitest run --project tier3",
-    "test:all": "vitest run"
+    "test:all": "vitest run",
+    "test:browser": "npx playwright test",
+    "build:client": "npm --prefix client run build",
+    "dev:client": "npm --prefix client run dev",
+    "prepare": "[ ! -d client ] || { npm --prefix client ci --include=dev && npm --prefix client run build; }"
   },
   "dependencies": {
     "@hono/node-server": "^1.13.7",
-    "better-sqlite3": "^11.9.1",
+    "better-sqlite3": "^13.0.3",
     "hono": "^4.7.7",
     "node-cron": "^3.0.3",
-    "tsx": "^4.19.3"
+    "tsx": "4.23.13"
   },
   "devDependencies": {
     "@octokit/rest": "^22.0.1",
+    "@playwright/test": "^1.61.0",
     "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^22.15.3",
     "@types/node-cron": "^3.0.11",
     "fast-check": "^3.23.2",
     "typescript": "^5.8.3",
     "vitest": "^3.1.2"
+  },
+  "allowScripts": {
+    "better-sqlite3@13.0.3": true,
+    "esbuild@0.27.7": true,
+    "esbuild@0.28.2": true
   }
 }

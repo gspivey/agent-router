@@ -22,14 +22,18 @@ function errorEnvelope(code: string, message: string): { error: { code: string; 
 }
 
 /**
- * Validate email format: 1–254 chars, exactly one `@` with non-empty local and domain parts.
+ * Validate email format on the trimmed value: 1–254 chars, no whitespace, exactly one `@`
+ * with non-empty local and domain parts. Leading and trailing whitespace is ignored because
+ * the HTTP Headers API trims it, so the middleware must check the same value it uses as actor.
  */
 export function isValidEmail(value: string): boolean {
-  if (value.length === 0 || value.length > 254) return false;
-  const atIndex = value.indexOf('@');
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > 254) return false;
+  if (/\s/.test(trimmed)) return false;
+  const atIndex = trimmed.indexOf('@');
   if (atIndex < 1) return false;
-  if (value.indexOf('@', atIndex + 1) !== -1) return false;
-  const domain = value.slice(atIndex + 1);
+  if (trimmed.indexOf('@', atIndex + 1) !== -1) return false;
+  const domain = trimmed.slice(atIndex + 1);
   return domain.length > 0;
 }
 
@@ -62,7 +66,7 @@ export function createAuthMiddleware(config: AuthConfig): MiddlewareHandler {
           if (identity === undefined || !isValidEmail(identity)) {
             return c.json(errorEnvelope('invalid_identity', 'Proof valid but identity header is missing or malformed'), 401);
           }
-          c.set('auth', { authenticated: true, actor: identity, method: 'proxy' } satisfies AuthResult);
+          c.set('auth', { authenticated: true, actor: identity.trim(), method: 'proxy' } satisfies AuthResult);
           await next();
           return;
         }

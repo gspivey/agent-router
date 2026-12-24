@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import * as fc from 'fast-check';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -511,5 +512,235 @@ describe('validateConfig', () => {
     expect(() =>
       validateConfig(validConfig({ sessionTimeout: { gracePeriodAfterMergeSeconds: '60' } }))
     ).toThrow(FatalError);
+  });
+
+  // --- credentialMode ---
+
+  it('defaults credentialMode to env when omitted', () => {
+    const cfg = validConfig();
+    const result = validateConfig(cfg);
+    expect(result.credentialMode).toBe('env');
+  });
+
+  it('accepts credentialMode env', () => {
+    const cfg = validConfig({ credentialMode: 'env' });
+    const result = validateConfig(cfg);
+    expect(result.credentialMode).toBe('env');
+  });
+
+  it('accepts credentialMode mcp', () => {
+    const cfg = validConfig({ credentialMode: 'mcp' });
+    const result = validateConfig(cfg);
+    expect(result.credentialMode).toBe('mcp');
+  });
+
+  it('throws FatalError when credentialMode is an invalid string', () => {
+    expect(() => validateConfig(validConfig({ credentialMode: 'hybrid' }))).toThrow(FatalError);
+    expect(() => validateConfig(validConfig({ credentialMode: 'hybrid' }))).toThrow(/credentialMode/);
+  });
+
+  it('throws FatalError when credentialMode is a number', () => {
+    expect(() => validateConfig(validConfig({ credentialMode: 1 }))).toThrow(FatalError);
+  });
+
+  it('throws FatalError when credentialMode is a boolean', () => {
+    expect(() => validateConfig(validConfig({ credentialMode: true }))).toThrow(FatalError);
+  });
+
+  it('throws FatalError when credentialMode is an empty string', () => {
+    expect(() => validateConfig(validConfig({ credentialMode: '' }))).toThrow(FatalError);
+  });
+
+  // --- adapter config validation ---
+
+  it('accepts a repo with no adapter field (backward compat)', () => {
+    const cfg = validConfig({ repos: [{ owner: 'org', name: 'repo' }] });
+    const result = validateConfig(cfg);
+    expect(result.repos[0]!.adapter).toBeUndefined();
+  });
+
+  it('accepts adapter.type "kiro"', () => {
+    const cfg = validConfig({
+      repos: [{ owner: 'org', name: 'repo', adapter: { type: 'kiro' } }],
+    });
+    const result = validateConfig(cfg);
+    expect(result.repos[0]!.adapter).toEqual({ type: 'kiro' });
+  });
+
+  it('accepts adapter.type "claude-code"', () => {
+    const cfg = validConfig({
+      repos: [{ owner: 'org', name: 'repo', adapter: { type: 'claude-code' } }],
+    });
+    const result = validateConfig(cfg);
+    expect(result.repos[0]!.adapter).toEqual({ type: 'claude-code' });
+  });
+
+  it('accepts adapter.type "claude-code" with model', () => {
+    const cfg = validConfig({
+      repos: [{ owner: 'org', name: 'repo', adapter: { type: 'claude-code', model: 'claude-opus-5' } }],
+    });
+    const result = validateConfig(cfg);
+    expect(result.repos[0]!.adapter).toEqual({ type: 'claude-code', model: 'claude-opus-5' });
+  });
+
+  it('throws FatalError when adapter.type is unknown', () => {
+    const cfg = validConfig({
+      repos: [{ owner: 'org', name: 'repo', adapter: { type: 'codex' } }],
+    });
+    expect(() => validateConfig(cfg)).toThrow(FatalError);
+    expect(() => validateConfig(cfg)).toThrow(/adapter\.type/);
+  });
+
+  it('throws FatalError when adapter.type is missing', () => {
+    const cfg = validConfig({
+      repos: [{ owner: 'org', name: 'repo', adapter: {} }],
+    });
+    expect(() => validateConfig(cfg)).toThrow(FatalError);
+    expect(() => validateConfig(cfg)).toThrow(/adapter\.type/);
+  });
+
+  it('throws FatalError when adapter is not an object', () => {
+    const cfg = validConfig({
+      repos: [{ owner: 'org', name: 'repo', adapter: 'claude-code' }],
+    });
+    expect(() => validateConfig(cfg)).toThrow(FatalError);
+    expect(() => validateConfig(cfg)).toThrow(/adapter/);
+  });
+
+  it('throws FatalError when adapter.model is empty string', () => {
+    const cfg = validConfig({
+      repos: [{ owner: 'org', name: 'repo', adapter: { type: 'claude-code', model: '' } }],
+    });
+    expect(() => validateConfig(cfg)).toThrow(FatalError);
+    expect(() => validateConfig(cfg)).toThrow(/adapter\.model/);
+  });
+
+  it('ignores adapter.model for kiro type', () => {
+    const cfg = validConfig({
+      repos: [{ owner: 'org', name: 'repo', adapter: { type: 'kiro', model: 'some-model' } }],
+    });
+    const result = validateConfig(cfg);
+    expect(result.repos[0]!.adapter).toEqual({ type: 'kiro', model: 'some-model' });
+  });
+});
+
+// ── Property test for configuration validation (spec task 3.5) ──
+
+describe('property: configuration validation invariants (3.5)', () => {
+  // We need a real executable for valid configs; create one per test group
+  let executablePath: string;
+  let executableDir: string;
+
+  beforeEach(() => {
+    executableDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prop-config-'));
+    executablePath = path.join(executableDir, 'fake-kiro');
+    fs.writeFileSync(executablePath, '#!/bin/sh\nexit 0\n');
+    fs.chmodSync(executablePath, 0o755);
+  });
+
+  afterEach(() => {
+    fs.rmSync(executableDir, { recursive: true, force: true });
+  });
+
+  it('always throws FatalError for ports outside [1, 65535]', () => {
+    fc.assert(
+      fc.property(
+        fc.oneof(
+          fc.integer({ max: 0 }),
+          fc.integer({ min: 65536 }),
+        ),
+        (port) => {
+          const cfg = {
+            port,
+            webhookSecret: 'secret',
+            kiroPath: executablePath,
+            repos: [{ owner: 'org', name: 'repo' }],
+            cron: [],
+          };
+          expect(() => validateConfig(cfg)).toThrow(FatalError);
+        },
+      ),
+      { numRuns: 100 },
+    );
+  });
+
+  it('always throws FatalError for empty webhookSecret', () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 1, max: 65535 }),
+        (port) => {
+          const cfg = {
+            port,
+            webhookSecret: '',
+            kiroPath: executablePath,
+            repos: [{ owner: 'org', name: 'repo' }],
+            cron: [],
+          };
+          expect(() => validateConfig(cfg)).toThrow(FatalError);
+        },
+      ),
+      { numRuns: 100 },
+    );
+  });
+
+  it('always throws FatalError when any repo has empty owner', () => {
+    fc.assert(
+      fc.property(
+        fc.string({ minLength: 1, maxLength: 30 }),
+        (name) => {
+          const cfg = {
+            port: 3000,
+            webhookSecret: 'secret',
+            kiroPath: executablePath,
+            repos: [{ owner: '', name }],
+            cron: [],
+          };
+          expect(() => validateConfig(cfg)).toThrow(FatalError);
+        },
+      ),
+      { numRuns: 100 },
+    );
+  });
+
+  it('always throws FatalError when any repo has empty name', () => {
+    fc.assert(
+      fc.property(
+        fc.string({ minLength: 1, maxLength: 30 }),
+        (owner) => {
+          const cfg = {
+            port: 3000,
+            webhookSecret: 'secret',
+            kiroPath: executablePath,
+            repos: [{ owner, name: '' }],
+            cron: [],
+          };
+          expect(() => validateConfig(cfg)).toThrow(FatalError);
+        },
+      ),
+      { numRuns: 100 },
+    );
+  });
+
+  it('always succeeds for valid port, non-empty secret, and non-empty repo owner/name', () => {
+    fc.assert(
+      fc.property(
+        // 3100 is the default controlPort; validateConfig rejects an equal port.
+        fc.integer({ min: 1, max: 65535 }).filter((p) => p !== 3100),
+        fc.string({ minLength: 1, maxLength: 50 }),
+        fc.string({ minLength: 1, maxLength: 30 }),
+        fc.string({ minLength: 1, maxLength: 30 }),
+        (port, secret, owner, name) => {
+          const cfg = {
+            port,
+            webhookSecret: secret,
+            kiroPath: executablePath,
+            repos: [{ owner, name }],
+            cron: [],
+          };
+          expect(() => validateConfig(cfg)).not.toThrow();
+        },
+      ),
+      { numRuns: 100 },
+    );
   });
 });

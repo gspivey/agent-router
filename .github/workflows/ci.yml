@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, '**']
+    branches: [main, development, '**']
   pull_request:
-    branches: [main]
+    branches: [development]
 
 jobs:
   ci:
@@ -17,21 +17,33 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22.15'
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            client/package-lock.json
 
       - run: npm ci
 
+      - name: Client svelte-check
+        id: svelte-check
+        run: npm --prefix client run check
+
+      - name: Client unit tests
+        id: client-test
+        run: npm --prefix client run test
+
+      - name: Lint SPA no-{@html} invariant (NFR-6.3)
+        run: npm --prefix client run lint:no-html
+
       - name: Typecheck
         id: typecheck
-        continue-on-error: true
         env:
           NO_COLOR: '1'
         run: npx tsc --noEmit 2>&1 | tee typecheck-output.txt
 
       - name: Test
         id: test
-        continue-on-error: true
         run: npx vitest run --project tier1 --project tier2 --reporter=default --reporter=junit --outputFile=test-results.xml
 
       - name: Generate Report
@@ -43,6 +55,8 @@ jobs:
             --run-link "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
             --typecheck-outcome "${{ steps.typecheck.outcome }}" \
             --test-outcome "${{ steps.test.outcome }}" \
+            --svelte-check-outcome "${{ steps.svelte-check.outcome }}" \
+            --client-test-outcome "${{ steps.client-test.outcome }}" \
             --output report.md
 
       # Note: when feature flag is off, this step is *skipped* (not failed).

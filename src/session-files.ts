@@ -24,13 +24,44 @@ export interface SessionMeta {
     | 'failed'
     | 'terminated_cli'
     | 'terminated_web'
+    | 'killed_by_operator'
     | 'shutdown'
     | 'merged'
-    | 'closed_without_merge';
-  prs: Array<{ repo: string; pr_number: number; registered_at: number }>;
+    | 'closed_without_merge'
+    | 'terminated_by_restart'
+    | 'no_work_available';
+  kiro_session_id?: string;
+  /** Adapter_Name of the adapter that spawned the session (e.g. `kiro`, `opencode`). */
+  adapter?: string;
+  /**
+   * Unix seconds stamped by a clean daemon shutdown that left this session
+   * resumable (status stays `active`). `null` after resumeSessions() clears it.
+   * Its presence marks an OOM/stop-resume session for the resume path.
+   */
+  shutdown_at?: number | null;
+  /**
+   * Number of daemon-restart resumes this session has had. Never cleared.
+   * resumeSessions() abandons a shutdown-marked session once this reaches 2.
+   */
+  resume_count?: number;
+  prs: Array<{ repo: string; pr_number: number; registered_at: number; merged_at?: number }>;
+  /** Project name this session is bound to for write operations. */
+  bound_project?: string;
+  /** Repos in the bound project (write-authorized). */
+  bound_project_repos?: string[];
+  /** Additional repos authorized for read-only access. */
+  bound_project_read_repos?: string[];
+  /** Credential delivery mode used for this session. */
+  credential_mode?: 'env' | 'mcp';
+  /** Unix timestamp set on ANY terminal transition (completed/failed/abandoned). */
+  terminal_at?: number;
+  /** Filesystem path to the session's agent working directory (worktree). */
+  worktree_path?: string;
+  /** Unix timestamp set after the reaper deletes the worktree. */
+  worktree_reaped_at?: number;
 }
 
-export type PromptSource = 'cli' | 'webhook' | 'cron' | 'mcp' | 'web';
+export type PromptSource = 'cli' | 'webhook' | 'cron' | 'mcp' | 'web' | 'router';
 
 export interface PromptEntry {
   ts: string;
@@ -53,6 +84,9 @@ export interface SessionFiles {
   readMeta(sessionId: string): SessionMeta;
   listSessions(): SessionMeta[];
   sessionExists(sessionId: string): boolean;
+  getSessionPaths(sessionId: string): SessionPaths;
+  /** Atomically set worktree_reaped_at on a session regardless of status. */
+  writeWorktreeReapedAt(sessionId: string, timestamp: number): void;
 }
 
 const VALID_STATUSES = new Set(['active', 'completed', 'abandoned', 'failed']);
@@ -203,11 +237,16 @@ export function createSessionFiles(rootDir: string, log?: Logger): SessionFiles 
 
       const current = JSON.parse(raw) as SessionMeta;
 
-      // Refuse to modify non-active sessions
+      // Refuse to modify non-active sessions (except for reaper-specific fields)
       if (current.status !== 'active') {
-        throw new Error(
-          `Cannot modify session ${sessionId}: status is '${current.status}', only 'active' sessions can be modified`
-        );
+        const allowedTerminalFields = new Set(['worktree_reaped_at', 'terminal_at', 'worktree_path']);
+        const patchKeys = Object.keys(patch);
+        const allAllowed = patchKeys.every((k) => allowedTerminalFields.has(k));
+        if (!allAllowed) {
+          throw new Error(
+            `Cannot modify session ${sessionId}: status is '${current.status}', only 'active' sessions can be modified`
+          );
+        }
       }
 
       // Validate status transition if status is being changed
@@ -270,6 +309,27 @@ export function createSessionFiles(rootDir: string, log?: Logger): SessionFiles 
     sessionExists(sessionId: string): boolean {
       const paths = sessionPaths(rootDir, sessionId);
       return fs.existsSync(paths.dir);
+    },
+
+    getSessionPaths(sessionId: string): SessionPaths {
+      return sessionPaths(rootDir, sessionId);
+    },
+
+    writeWorktreeReapedAt(sessionId: string, timestamp: number): void {
+      const paths = sessionPaths(rootDir, sessionId);
+
+      let raw: string;
+      try {
+        raw = fs.readFileSync(paths.meta, 'utf-8');
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`Failed to read meta.json for session ${sessionId}: ${msg}`);
+      }
+
+      const meta = JSON.parse(raw) as Record<string, unknown>;
+      meta['worktree_reaped_at'] = timestamp;
+
+      atomicWriteFileSync(paths.meta, JSON.stringify(meta, null, 2) + '\n');
     },
   };
 }

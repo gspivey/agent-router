@@ -1,9 +1,25 @@
 import * as net from 'node:net';
 import { createInterface } from 'node:readline';
+import type { Logger } from './log.js';
 
 export interface McpContext {
   sessionId: string;
+  /** Operator/daemon socket (session_status, register_pr, merge_pr, …). */
   daemonSocket: string;
+  log?: Logger;
+  /**
+   * Agent socket path for the credential-boundary relays
+   * (`github_http_forward`, `push_branch`, `pr_create`, `pr_view`). When
+   * omitted, resolved from `AGENT_ROUTER_AGENT_SOCK` at call time. The operator
+   * socket is NEVER a fallback; absence of a non-empty path (including an empty
+   * string) is a hard error (security-isolation-fix FR-1).
+   */
+  agentSocket?: string;
+  /**
+   * Per-session capability token presented to the agent socket. When omitted,
+   * resolved from `AGENT_ROUTER_CAP_TOKEN` at call time (FR-4.4).
+   */
+  capToken?: string;
 }
 
 export interface McpServer {
@@ -84,6 +100,82 @@ const MCP_TOOLS: McpToolDefinition[] = [
       required: ['reason'],
     },
   },
+  {
+    name: 'github_http_forward',
+    description:
+      'Forward an HTTP request to the GitHub API. The daemon injects project-scoped authentication, enforces an allowlist of (method, path) pairs, and restricts access to this session\'s repository. Only the agent socket ever sees the token.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        method: { type: 'string', description: 'HTTP method: GET, POST, PATCH' },
+        path: { type: 'string', description: 'GitHub API path (e.g., /repos/owner/name/pulls)' },
+        body: { type: 'string', description: 'Request body as JSON string (optional)' },
+      },
+      required: ['method', 'path'],
+    },
+  },
+  {
+    name: 'push_branch',
+    description:
+      'Push a feature branch to the session\'s GitHub repository. Work in the session checkout agent-router created (the `$WORKDIR` directory) — the daemon only reads the bundle from there, never from a clone you made elsewhere. In `$WORKDIR`, create the bundle with `git bundle create ./push-bundle.bundle <base>..<branch>` (use `origin/<base>` if that ref exists in your checkout), then call this tool with the branch name. The daemon verifies the bundle, rejects workflow (.github) changes and protected branches, and pushes from a daemon-owned repository with credentials the agent never sees.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        branch: { type: 'string', description: 'Feature branch to push (e.g. agent/my-fix). Protected branches are rejected.' },
+      },
+      required: ['branch'],
+    },
+  },
+  {
+    name: 'pr_create',
+    description:
+      'Open a pull request on the session\'s repository targeting the base branch. The daemon rejects pull requests whose base is a protected push-target branch (main/master).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        body: { type: 'object', description: 'Pull request fields: { title, head, base, body }.' },
+      },
+      required: ['body'],
+    },
+  },
+  {
+    name: 'pr_view',
+    description: 'Fetch a pull request on the session\'s repository by number.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pr_number: { type: 'number', description: 'Pull request number' },
+      },
+      required: ['pr_number'],
+    },
+  },
+  {
+    name: 'register_worktree',
+    description: 'Register the working directory path for this session so the reaper can clean it up after the session ends.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Absolute path to the session working directory under ~/agent-runs/' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'report_outcome',
+    description:
+      'Report the structured outcome of this task attempt. Preferred over any free-text summary. Call this before the session ends.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        outcome: { type: 'string', description: 'One of: succeeded | failed | blocked' },
+        reason_code: { type: 'string', description: 'Optional closed reason-code enum value' },
+        reason: { type: 'string', description: 'Optional free-text reason for humans' },
+        blocked: { type: 'object', description: 'When outcome=blocked: { question, needs }' },
+        pr_url: { type: 'string', description: 'Optional: the PR URL if you opened a pull request' },
+      },
+      required: ['outcome'],
+    },
+  },
 ];
 
 /**
@@ -140,10 +232,55 @@ function makeSuccessResponse(id: number | string | null, result: unknown): JsonR
   return { jsonrpc: '2.0', id, result };
 }
 
+/**
+ * Resolve the agent socket path used by the credential-boundary relays
+ * (`github_http_forward`, `push_branch`, `pr_create`, `pr_view`).
+ *
+ * The ONLY two sources are the explicit context override (`ctxSock`, used by
+ * tests) and the daemon-wired `AGENT_ROUTER_AGENT_SOCK` env var (`envSock`), in
+ * that order. The operator/daemon socket is NEVER a fallback — it performs no
+ * cap-token validation and serves privileged ops, so relaying to it would
+ * bypass the credential boundary (agent-process-isolation design §C,
+ * security-isolation-fix FR-1).
+ *
+ * Empty strings are treated as absent (coerced via `|| undefined`), since `??`
+ * alone only skips `null`/`undefined`. When neither source yields a non-empty
+ * path the function throws — a hard error surfaced to the agent as a tool error
+ * by the `handleToolsCall` catch (FR-1.4).
+ */
+export function resolveAgentSocket(
+  ctxSock: string | undefined,
+  envSock: string | undefined,
+): string {
+  const sock = (ctxSock || undefined) ?? (envSock || undefined);
+  if (sock === undefined) {
+    throw new Error('AGENT_ROUTER_AGENT_SOCK not set; cannot relay MCP tool');
+  }
+  return sock;
+}
+
 export function createMcpServer(ctx: McpContext): McpServer {
   const { sessionId, daemonSocket } = ctx;
   let running = false;
   let rl: ReturnType<typeof createInterface> | null = null;
+
+  /**
+   * Resolve the agent socket path for the credential-boundary relays. The only
+   * two sources are the explicit `ctx.agentSocket` override (tests) and the
+   * daemon-wired `AGENT_ROUTER_AGENT_SOCK` env var, in that order. The operator
+   * socket (`AGENT_ROUTER_SOCKET` / `daemonSocket`) is NEVER a fallback: it
+   * serves privileged ops and performs no cap-token validation, so relaying to
+   * it would bypass the credential boundary (agent-process-isolation design §C,
+   * security-isolation-fix FR-1). Absence of a non-empty path is a hard error.
+   */
+  function resolveAgentSocketForRelay(): string {
+    return resolveAgentSocket(ctx.agentSocket, process.env['AGENT_ROUTER_AGENT_SOCK']);
+  }
+
+  /** Resolve the per-session capability token presented to the agent socket. */
+  function resolveCapToken(): string {
+    return ctx.capToken ?? process.env['AGENT_ROUTER_CAP_TOKEN'] ?? '';
+  }
 
   async function handleInitialize(req: JsonRpcRequest): Promise<void> {
     writeResponse(makeSuccessResponse(req.id, {
@@ -244,6 +381,132 @@ export function createMcpServer(ctx: McpContext): McpServer {
             op: 'complete_session',
             session_id: sessionId,
             reason,
+          });
+          break;
+        }
+        case 'github_http_forward': {
+          const method = toolArgs['method'];
+          const path = toolArgs['path'];
+          const body = toolArgs['body'];
+
+          if (typeof method !== 'string' || method.length === 0) {
+            writeResponse(makeSuccessResponse(req.id, {
+              content: [{ type: 'text', text: JSON.stringify({ error: 'Missing or empty "method" argument' }) }],
+              isError: true,
+            }));
+            return;
+          }
+          if (typeof path !== 'string' || path.length === 0) {
+            writeResponse(makeSuccessResponse(req.id, {
+              content: [{ type: 'text', text: JSON.stringify({ error: 'Missing or empty "path" argument' }) }],
+              isError: true,
+            }));
+            return;
+          }
+
+          // Thin relay to the daemon-side `github_forward` op on the agent
+          // socket. The daemon owns the allowlist, repo-scope check, token
+          // injection, and size caps — the agent never sees a credential.
+          result = await sendToDaemon(resolveAgentSocketForRelay(), {
+            op: 'github_forward',
+            session_id: sessionId,
+            cap_token: resolveCapToken(),
+            method,
+            path,
+            body,
+          });
+          break;
+        }
+        case 'push_branch': {
+          const branch = toolArgs['branch'];
+          if (typeof branch !== 'string' || branch.length === 0) {
+            writeResponse(makeSuccessResponse(req.id, {
+              content: [{ type: 'text', text: JSON.stringify({ error: 'Missing or empty "branch" argument' }) }],
+              isError: true,
+            }));
+            return;
+          }
+          // Thin relay to the daemon-side `push_branch` op on the agent socket.
+          // The agent must have created `./push-bundle.bundle` in its working
+          // directory first; the daemon verifies and pushes it.
+          result = await sendToDaemon(resolveAgentSocketForRelay(), {
+            op: 'push_branch',
+            session_id: sessionId,
+            cap_token: resolveCapToken(),
+            branch,
+          });
+          break;
+        }
+        case 'pr_create': {
+          const body = toolArgs['body'];
+          if (body === undefined || body === null || typeof body !== 'object') {
+            writeResponse(makeSuccessResponse(req.id, {
+              content: [{ type: 'text', text: JSON.stringify({ error: 'Missing or invalid "body" argument' }) }],
+              isError: true,
+            }));
+            return;
+          }
+          // Thin relay to the daemon-side `pr_create` op on the agent socket.
+          result = await sendToDaemon(resolveAgentSocketForRelay(), {
+            op: 'pr_create',
+            session_id: sessionId,
+            cap_token: resolveCapToken(),
+            body,
+          });
+          break;
+        }
+        case 'pr_view': {
+          const prNumber = toolArgs['pr_number'];
+          if (typeof prNumber !== 'number' || !Number.isInteger(prNumber) || prNumber <= 0) {
+            writeResponse(makeSuccessResponse(req.id, {
+              content: [{ type: 'text', text: JSON.stringify({ error: 'Missing or invalid "pr_number" argument' }) }],
+              isError: true,
+            }));
+            return;
+          }
+          // Thin relay to the daemon-side `pr_view` op on the agent socket.
+          result = await sendToDaemon(resolveAgentSocketForRelay(), {
+            op: 'pr_view',
+            session_id: sessionId,
+            cap_token: resolveCapToken(),
+            pr_number: prNumber,
+          });
+          break;
+        }
+        case 'register_worktree': {
+          const wtPath = toolArgs['path'];
+          if (typeof wtPath !== 'string' || wtPath.length === 0) {
+            writeResponse(makeSuccessResponse(req.id, {
+              content: [{ type: 'text', text: JSON.stringify({ error: 'Missing or empty "path" argument' }) }],
+              isError: true,
+            }));
+            return;
+          }
+          result = await sendToDaemon(daemonSocket, {
+            op: 'register_worktree',
+            session_id: sessionId,
+            path: wtPath,
+          });
+          break;
+        }
+        case 'report_outcome': {
+          const outcome = toolArgs['outcome'];
+          if (typeof outcome !== 'string' || outcome.length === 0) {
+            writeResponse(makeSuccessResponse(req.id, {
+              content: [{ type: 'text', text: JSON.stringify({ error: 'Missing or empty "outcome" argument' }) }],
+              isError: true,
+            }));
+            return;
+          }
+          // Forward the full argument set, including pr_url (HIGH-5), to the daemon.
+          result = await sendToDaemon(daemonSocket, {
+            op: 'report_outcome',
+            session_id: sessionId,
+            outcome,
+            reason_code: toolArgs['reason_code'] ?? null,
+            reason: toolArgs['reason'] ?? null,
+            blocked: toolArgs['blocked'] ?? null,
+            pr_url: toolArgs['pr_url'] ?? null,
           });
           break;
         }
@@ -350,10 +613,15 @@ export function createMcpServer(ctx: McpContext): McpServer {
 
 // --- Standalone entry point ---
 // When run directly, read AGENT_ROUTER_SESSION_ID and AGENT_ROUTER_SOCKET from env
-const isMainModule = process.argv[1] &&
-  (process.argv[1].endsWith('mcp-server.ts') || process.argv[1].endsWith('mcp-server.js'));
 
-if (isMainModule) {
+/**
+ * Start the MCP server from environment variables (`AGENT_ROUTER_SESSION_ID`,
+ * `AGENT_ROUTER_SOCKET`, and — for the credential-boundary relays —
+ * `AGENT_ROUTER_AGENT_SOCK` + `AGENT_ROUTER_CAP_TOKEN`). Called by the
+ * `agent-router-mcp` bin entry and by the `isMainModule` guard below. Exits the
+ * process non-zero if the required env vars are missing or the server errors.
+ */
+export function runMcpServerFromEnv(): void {
   const envSessionId = process.env['AGENT_ROUTER_SESSION_ID'];
   const envSocket = process.env['AGENT_ROUTER_SOCKET'];
 
@@ -366,6 +634,8 @@ if (isMainModule) {
     process.exit(1);
   }
 
+  // The agent socket + cap token resolve from env inside createMcpServer at
+  // call time (AGENT_ROUTER_AGENT_SOCK / AGENT_ROUTER_CAP_TOKEN).
   const server = createMcpServer({
     sessionId: envSessionId,
     daemonSocket: envSocket,
@@ -376,4 +646,11 @@ if (isMainModule) {
     process.stderr.write(`MCP server error: ${msg}\n`);
     process.exit(1);
   });
+}
+
+const isMainModule = process.argv[1] &&
+  (process.argv[1].endsWith('mcp-server.ts') || process.argv[1].endsWith('mcp-server.js'));
+
+if (isMainModule) {
+  runMcpServerFromEnv();
 }

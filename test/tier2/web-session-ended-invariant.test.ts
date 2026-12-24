@@ -321,22 +321,29 @@ describe('Property 27: Every Terminal Transition Emits session_ended', () => {
     expect(entries[0]!['actor']).toBe('local');
   }, 15_000);
 
-  it('shutdown path: exactly one session_ended with reason "shutdown" per session', async () => {
+  it('shutdown path: resumable sessions emit no session_ended; terminated ones emit exactly one', async () => {
     await kiro.loadScenario(SLOW_MULTI_PROMPT);
     setupManager({ shutdownDrainSeconds: 2 });
 
-    const handle1 = await mgr.createSession('Shutdown test 1');
-    const handle2 = await mgr.createSession('Shutdown test 2');
-    await waitForStreamEntry(rootDir, handle1.sessionId, 'prompt_injected');
-    await waitForStreamEntry(rootDir, handle2.sessionId, 'prompt_injected');
+    const resumable = await mgr.createSession('Shutdown test 1');
+    const plain = await mgr.createSession('Shutdown test 2');
+    await waitForStreamEntry(rootDir, resumable.sessionId, 'prompt_injected');
+    await waitForStreamEntry(rootDir, plain.sessionId, 'prompt_injected');
+
+    // Drop kiro_session_id from the second session so shutdown treats it as non-resumable
+    const plainMetaPath = path.join(rootDir, 'sessions', plain.sessionId, 'meta.json');
+    const plainMeta = JSON.parse(fs.readFileSync(plainMetaPath, 'utf-8')) as Record<string, unknown>;
+    delete plainMeta['kiro_session_id'];
+    fs.writeFileSync(plainMetaPath, JSON.stringify(plainMeta, null, 2) + '\n');
 
     await mgr.shutdown();
 
-    for (const sessionId of [handle1.sessionId, handle2.sessionId]) {
-      const entries = getSessionEndedEntries(rootDir, sessionId);
-      expect(entries).toHaveLength(1);
-      expect(entries[0]!['reason']).toBe('shutdown');
-    }
+    // Not a terminal transition: left active for resume (P2.64), so no session_ended
+    expect(getSessionEndedEntries(rootDir, resumable.sessionId)).toHaveLength(0);
+
+    const entries = getSessionEndedEntries(rootDir, plain.sessionId);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!['reason']).toBe('shutdown');
   }, 15_000);
 
   it('no session_ended is emitted for still-active sessions', async () => {

@@ -23,12 +23,21 @@ export interface PullState {
   merged: boolean;
   /** GitHub's merge_commit_sha. Null when not yet computed or PR was closed unmerged. */
   mergeCommitSha: string | null;
+  /** The head sha of the PR branch. */
+  headSha: string | null;
 }
 
 export interface MergeResult {
   sha: string;
   merged: true;
   message: string;
+}
+
+export interface CheckRunSummary {
+  id: number;
+  name: string;
+  status: 'queued' | 'in_progress' | 'completed';
+  conclusion: string | null;
 }
 
 export interface GitHubClient {
@@ -39,6 +48,12 @@ export interface GitHubClient {
     prNumber: number,
     options?: { commitTitle?: string; commitMessage?: string },
   ): Promise<MergeResult>;
+  getCheckRunsForRef(owner: string, repo: string, ref: string): Promise<CheckRunSummary[]>;
+  /**
+   * Fetch the raw text content of a file from a repo at a given ref.
+   * Throws if the file is not found, is too large, or the request fails.
+   */
+  getFileContents(owner: string, name: string, filePath: string, ref: string): Promise<string>;
 }
 
 export type TokenResolver = (owner: string, repo: string) => string;
@@ -212,13 +227,18 @@ export function createGitHubClient(opts: GitHubClientOptions = {}): GitHubClient
       const mergedRaw = data['merged'];
       const numberRaw = data['number'];
       const shaRaw = data['merge_commit_sha'];
+      const headRaw = data['head'];
+      const headShaRaw = typeof headRaw === 'object' && headRaw !== null
+        ? (headRaw as Record<string, unknown>)['sha']
+        : null;
       // GitHub returns state='closed' for both merged and closed-unmerged PRs;
       // 'merged' is the boolean discriminator.
       const state: 'open' | 'closed' = stateRaw === 'open' ? 'open' : 'closed';
       const merged: boolean = mergedRaw === true;
       const number: number = typeof numberRaw === 'number' ? numberRaw : prNumber;
       const mergeCommitSha: string | null = typeof shaRaw === 'string' && shaRaw.length > 0 ? shaRaw : null;
-      return { number, state, merged, mergeCommitSha };
+      const headSha: string | null = typeof headShaRaw === 'string' && headShaRaw.length > 0 ? headShaRaw : null;
+      return { number, state, merged, mergeCommitSha, headSha };
     },
 
     async mergePullRequest(owner, repo, prNumber, options): Promise<MergeResult> {
@@ -270,6 +290,84 @@ export function createGitHubClient(opts: GitHubClientOptions = {}): GitHubClient
       // caught up within the polling budget. Return the original response —
       // session-level verification will retry later if needed.
       return { sha, merged: true, message };
+    },
+
+    async getCheckRunsForRef(owner, repo, ref): Promise<CheckRunSummary[]> {
+      const data = (await request('GET', `/repos/${owner}/${repo}/commits/${ref}/check-runs`, { owner, repo })) as Record<string, unknown>;
+      const checkRuns = data['check_runs'];
+      if (!Array.isArray(checkRuns)) return [];
+      return checkRuns.map((cr: Record<string, unknown>) => ({
+        id: typeof cr['id'] === 'number' ? cr['id'] : 0,
+        name: typeof cr['name'] === 'string' ? cr['name'] : '',
+        status: (cr['status'] as CheckRunSummary['status']) ?? 'queued',
+        conclusion: typeof cr['conclusion'] === 'string' ? cr['conclusion'] : null,
+      }));
+    },
+
+    async getFileContents(owner, name, filePath, ref): Promise<string> {
+      const encodedPath = filePath.split('/').map(encodeURIComponent).join('/');
+      const encodedRef = encodeURIComponent(ref);
+      const path = `/repos/${owner}/${name}/contents/${encodedPath}?ref=${encodedRef}`;
+      const token = tokenResolver(owner, name);
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github.raw',
+        'X-GitHub-Api-Version': '2022-11-28',
+      };
+
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), requestTimeoutMs);
+
+      let res: Response;
+      try {
+        res = await fetchImpl(`${baseUrl}${path}`, {
+          method: 'GET',
+          headers,
+          signal: ac.signal,
+        });
+      } catch (err: unknown) {
+        const errName = err instanceof Error ? err.name : '';
+        if (errName === 'AbortError') {
+          throw new GitHubApiError(`GitHub API GET ${path} timeout after ${requestTimeoutMs}ms`, 0, '');
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
+
+      if (!res.ok) {
+        const body = await res.text();
+        throw new GitHubApiError(
+          `GitHub API GET ${path} failed: ${res.status} ${res.statusText}`,
+          res.status,
+          body,
+        );
+      }
+
+      // When Accept: application/vnd.github.raw is used GitHub returns raw text directly
+      const contentType = res.headers.get('content-type') ?? '';
+      if (contentType.includes('application/json')) {
+        // Fallback: JSON response — check encoding
+        const text = await res.text();
+        let data: Record<string, unknown>;
+        try {
+          data = JSON.parse(text) as Record<string, unknown>;
+        } catch {
+          throw new Error(`GitHub API GET ${path} returned non-JSON body: ${text.slice(0, 200)}`);
+        }
+        if (data['type'] !== 'file') {
+          throw new Error(`GitHub API GET ${path}: not a file (type=${String(data['type'])})`);
+        }
+        if (data['encoding'] === 'none') {
+          throw new Error(`File too large for contents API: ${filePath}`);
+        }
+        if (data['encoding'] !== 'base64' || typeof data['content'] !== 'string') {
+          throw new Error(`GitHub API GET ${path}: unexpected encoding=${String(data['encoding'])}`);
+        }
+        return Buffer.from(data['content'].replace(/\n/g, ''), 'base64').toString('utf-8');
+      }
+
+      return await res.text();
     },
   };
   return client;

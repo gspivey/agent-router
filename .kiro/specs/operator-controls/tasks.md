@@ -9,15 +9,15 @@ restart-themed groups (5, 3) and the cron-reconcile in group 5 share `src/index.
 
 ## Tasks
 
-- [ ] 1. Child-environment secret hygiene (env-scrub)
-  - [ ] 1.1 Pure `buildChildEnv(parentEnv, overrides, allowlist)` helper
+- [x] 1. Child-environment secret hygiene (env-scrub)
+  - [x] 1.1 Pure `buildChildEnv(parentEnv, overrides, allowlist)` helper
     - Add to the spawn path module (`src/agent-adapter.ts` or `src/acp.ts`). Forward only an
       allowlist of parent env keys (PATH, HOME, LANG, `AGENT_ROUTER_*`, plus an optional extra
       allowlist), then apply `overrides` (the resolved `GITHUB_TOKEN`).
     - Tier 1: parent env with `GITHUB_TOKEN_DPDK`, `GITHUB_WEBHOOK_SECRET_*` yields a child env
       with none of them, the allowlisted keys present, and the `GITHUB_TOKEN` override applied.
     - _Requirements: 5.1, 5.2, 5.4_
-  - [ ] 1.2 Wire the allowlist into the spawn path
+  - [x] 1.2 Wire the allowlist into the spawn path
     - Replace `spawnACPClient`'s `{ ...process.env, ...env }` with `buildChildEnv(...)` (or an
       option that disables the blanket `process.env` spread). Add optional
       `config.childEnvAllowlist`. Keep the per-repo `GITHUB_TOKEN` injection from the prior fix.
@@ -25,13 +25,13 @@ restart-themed groups (5, 3) and the cron-reconcile in group 5 share `src/index.
       `GITHUB_TOKEN` is still present.
     - _Requirements: 5.1, 5.3_
 
-- [ ] 2. Per-repo cron pause / resume
-  - [ ] 2.1 `cron_state` persistence
+- [x] 2. Per-repo cron pause / resume
+  - [x] 2.1 `cron_state` persistence
     - Add `cron_state(name TEXT PRIMARY KEY, paused INTEGER NOT NULL, updated_at INTEGER)` to
       `src/db.ts` with `getCronState`/`setCronPaused` methods; absent row defaults to active.
     - Tier 1: default-active, set/clear paused, persistence round-trip.
     - _Requirements: 3.4_
-  - [ ] 2.2 CLI control + scheduler honors state
+  - [x] 2.2 CLI control + scheduler honors state
     - `agent-router cron list|pause <name>|resume <name>` via the CLI/IPC server
       (`src/cli-server.ts`); handler updates `cron_state` and calls `.stop()`/`.start()` on the
       live `ScheduledTask`. `setupCronJobs` consults `cron_state` at registration (paused →
@@ -39,14 +39,14 @@ restart-themed groups (5, 3) and the cron-reconcile in group 5 share `src/index.
     - Tier 2: paused cron does not fire; state survives a simulated restart; resume re-enables.
     - _Requirements: 3.1, 3.2, 3.3, 3.5, 3.6_
 
-- [ ] 3. Session resumption across restart
-  - [ ] 3.1 Persist `kiro_session_id` + new termination reason
+- [x] 3. Session resumption across restart
+  - [x] 3.1 Persist `kiro_session_id` + new termination reason
     - Add `kiro_session_id?: string` to `SessionMeta` (`src/session-files.ts`); write it in
       `createSession` after `newSessionWithPrompt`. Add `terminated_by_restart` to the
       `termination_reason` closed union and handle it in every switch/surface.
     - Tier 1: meta round-trips `kiro_session_id`; union/validators accept the new reason.
     - _Requirements: 6.1, 6.5_
-  - [ ] 3.2 Resume-or-terminate on startup
+  - [x] 3.2 Resume-or-terminate on startup
     - New startup scan in `src/index.ts`: for each on-disk `active` session, attempt ACP
       `loadSession(kiro_session_id)`; on success rebuild the `SessionHandle` (queues, timers)
       into the registry; on failure/missing id mark `terminated_by_restart` + write
@@ -55,14 +55,14 @@ restart-themed groups (5, 3) and the cron-reconcile in group 5 share `src/index.
       `terminated_by_restart`; never left corrupted.
     - _Requirements: 6.2, 6.3, 6.4, 6.6_
 
-- [ ] 4. CI-reconciliation nudge (wake watchdog)
-  - [ ] 4.1 Check-status fetch + nudge idempotency (pure parts)
+- [x] 4. CI-reconciliation nudge (wake watchdog)
+  - [x] 4.1 Check-status fetch + nudge idempotency (pure parts)
     - GitHub client method for a PR head-sha's combined check conclusion; pure
       `nudgeKey(session, pr, headSha, conclusion)` and "all terminal?" predicate.
     - Tier 1: terminal/in-progress classification; idempotency key stability across re-poll and
       change across a new head sha.
     - _Requirements: 4.4, 4.5_
-  - [ ] 4.2 `check-watchdog` loop + wake injection
+  - [x] 4.2 `check-watchdog` loop + wake injection
     - New `src/check-watchdog.ts` interval (default 30s, configurable) over active sessions with
       an open registered PR that is idle/waiting; on terminal checks not yet nudged, inject a
       wake via `sessionMgr.injectPrompt(..., 'router')`. Best-effort on GitHub errors.
@@ -70,19 +70,19 @@ restart-themed groups (5, 3) and the cron-reconcile in group 5 share `src/index.
       stays alive; GitHub error → logged, no crash, no false termination.
     - _Requirements: 4.1, 4.2, 4.3, 4.6_
 
-- [ ] 5. Config hot-reload
-  - [ ] 5.1 `classifyConfigChange(old, next)` pure partitioner
+- [x] 5. Config hot-reload
+  - [x] 5.1 `classifyConfigChange(old, next)` pure partitioner
     - In `src/config.ts`: returns `{ reloadable, restartRequired }` changed-field lists.
       Restart-required: `port`, `controlPort`, `bindPublic`, `kiroPath`, `trustedProxy`.
     - Tier 1: each field classified correctly; no-change → empty lists.
     - _Requirements: 1.3, 1.4_
-  - [ ] 5.2 `watchConfig` module (debounce, validate-or-retain)
+  - [x] 5.2 `watchConfig` module (debounce, validate-or-retain)
     - New `src/config-watch.ts`: `fs.watch` + debounce (default 1000ms) → `loadConfig`; on
       validation failure call `onError` and retain previous; on success call `onReload(next)`.
     - Tier 1: debounce collapses rapid writes (injected timer); invalid config → onError, no
       throw.
     - _Requirements: 1.1, 1.2_
-  - [ ] 5.3 Apply reload to running components
+  - [x] 5.3 Apply reload to running components
     - Route token resolver, wake policy inputs, and `sessionTimeout` through a mutable holder
       updated on reload; `reconcileCronJobs` stops/starts/replaces tasks (re-applying paused
       state from task 2); active sessions untouched.
@@ -90,8 +90,8 @@ restart-themed groups (5, 3) and the cron-reconcile in group 5 share `src/index.
       session; invalid reload is rejected and the daemon keeps running.
     - _Requirements: 1.3, 1.5, 1.6_
 
-- [ ] 6. Restart-required surfacing (env caveat)
-  - [ ] 6.1 `restart_required` condition + surfacing
+- [x] 6. Restart-required surfacing (env caveat)
+  - [x] 6.1 `restart_required` condition + surfacing
     - Record `{ fields, since }` when a reload sees a restart-required field differ from the
       startup value; log `warn` each reload while it persists; expose `restart_required` on
       `/health` (if present) — otherwise log-only. Document the `EnvironmentFile`/`ENV:`
