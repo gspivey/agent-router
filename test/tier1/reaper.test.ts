@@ -20,7 +20,7 @@ import type { ReaperConfig } from '../../src/reaper.js';
 import { validateConfig } from '../../src/config.js';
 import type { Logger } from '../../src/log.js';
 import { createSessionFiles } from '../../src/session-files.js';
-import type { SessionFiles } from '../../src/session-files.js';
+import type { BlockedMeta, SessionFiles } from '../../src/session-files.js';
 
 // ---------------------------------------------------------------------------
 // Test helpers
@@ -637,6 +637,128 @@ describe('sweep logic', () => {
     expect(sessionFiles.sessionExists('active-1')).toBe(true);
 
     reaper.shutdown();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Blocked hold prune warnings (papercuts W2 task 17.1)
+// ---------------------------------------------------------------------------
+
+interface WarnRecord {
+  msg: string;
+  fields: Record<string, unknown> | undefined;
+}
+
+function recordingLogger(warns: WarnRecord[]): Logger {
+  const nop = () => {};
+  const logger = {
+    debug: nop,
+    info: nop,
+    warn: (msg: string, fields?: Record<string, unknown>) => {
+      warns.push({ msg, fields });
+    },
+    error: nop,
+    child: () => logger,
+  };
+  return logger as unknown as Logger;
+}
+
+describe('testReaperLogsBlockedHoldPruned', () => {
+  let tmpDir: string;
+  let sessionFiles: SessionFiles;
+  const nowMs = (10 + 30 * 86400 + 1) * 1000;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reaper-blocked-'));
+    sessionFiles = createSessionFiles(tmpDir);
+    fs.mkdirSync(path.join(tmpDir, 'agent-runs'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  function runSweep(warns: WarnRecord[]): void {
+    const reaper = createReaper({
+      config: {
+        enabled: true,
+        gracePeriodMinutes: 60,
+        retentionDays: 30,
+        agentRunsDir: path.join(tmpDir, 'agent-runs'),
+        sweepIntervalMinutes: 60,
+      },
+      sessionFiles,
+      isActive: () => false,
+      log: recordingLogger(warns),
+      now: () => nowMs,
+    });
+    reaper.start();
+    reaper.shutdown();
+  }
+
+  function makeBlockedSession(id: string, blocked: BlockedMeta): void {
+    sessionFiles.createSession(id, 'test');
+    sessionFiles.updateMeta(id, {
+      status: 'blocked',
+      completed_at: 10,
+      termination_reason: 'blocked',
+      terminal_at: 10,
+      blocked,
+    });
+  }
+
+  function holdWarns(warns: WarnRecord[]): WarnRecord[] {
+    return warns.filter((w) => w.msg === 'blocked_hold_pruned');
+  }
+
+  it('logs the session id and item for a blocked session without released_at', () => {
+    makeBlockedSession('held-1', { item: '151a' });
+    const warns: WarnRecord[] = [];
+
+    runSweep(warns);
+
+    expect(sessionFiles.sessionExists('held-1')).toBe(false);
+    expect(holdWarns(warns)).toEqual([
+      { msg: 'blocked_hold_pruned', fields: { sessionId: 'held-1', item: '151a' } },
+    ]);
+  });
+
+  it('logs a null item for a run-wide hold', () => {
+    makeBlockedSession('runwide-1', {});
+    const warns: WarnRecord[] = [];
+
+    runSweep(warns);
+
+    expect(holdWarns(warns)).toEqual([
+      { msg: 'blocked_hold_pruned', fields: { sessionId: 'runwide-1', item: null } },
+    ]);
+  });
+
+  it('logs nothing for a blocked session that was released by unhold', () => {
+    makeBlockedSession('released-1', { item: '151a', released_at: 20 });
+    const warns: WarnRecord[] = [];
+
+    runSweep(warns);
+
+    expect(sessionFiles.sessionExists('released-1')).toBe(false);
+    expect(holdWarns(warns)).toEqual([]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)('logs nothing when rmSync throws', () => {
+    makeBlockedSession('stuck-1', { item: '151a' });
+    const sessionsRoot = path.dirname(sessionFiles.getSessionPaths('stuck-1').dir);
+    const warns: WarnRecord[] = [];
+
+    // A read-only parent makes rmSync fail with EACCES; restore it so cleanup works.
+    fs.chmodSync(sessionsRoot, 0o555);
+    try {
+      runSweep(warns);
+    } finally {
+      fs.chmodSync(sessionsRoot, 0o755);
+    }
+
+    expect(sessionFiles.sessionExists('stuck-1')).toBe(true);
+    expect(holdWarns(warns)).toEqual([]);
   });
 });
 

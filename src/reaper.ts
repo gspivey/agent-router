@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Logger } from './log.js';
-import type { SessionFiles, SessionMeta } from './session-files.js';
+import { BLOCKED_STATUS, type SessionFiles, type SessionMeta } from './session-files.js';
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -402,6 +402,13 @@ export function createReaper(deps: {
             sessionId: session.session_id,
             age_days: Math.floor(age / 86400),
           });
+          // `session` is the meta read before this deletion; the directory is gone now.
+          if (session.status === BLOCKED_STATUS && session.blocked?.released_at === undefined) {
+            log.warn('blocked_hold_pruned', {
+              sessionId: session.session_id,
+              item: session.blocked?.item ?? null,
+            });
+          }
         }
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);

@@ -25,7 +25,11 @@ import * as readline from 'node:readline';
 import { selectVisibleSessions, sessionReason, DEFAULT_LS_LIMIT } from '../src/ls-pagination.js';
 import { resolveSessionId } from '../src/session-id.js';
 import { prettyPrint, type StreamEntryLike } from '../src/pretty-print.js';
-import { selectSessionsToPrune, type SessionDirEntry } from '../src/prune-sessions.js';
+import {
+  blockedHoldPrunedWarning,
+  selectSessionsToPrune,
+  type SessionDirEntry,
+} from '../src/prune-sessions.js';
 import { formatContinuousRunLine } from '../src/ls-format.js';
 import { parseUnholdArgs, formatUnholdOutput } from '../src/unhold-cli.js';
 import type { BlockedMeta, SessionMeta } from '../src/session-files.js';
@@ -1147,6 +1151,14 @@ async function cmdPruneSessions(args: string[]): Promise<void> {
 
     try {
       fs.rmSync(sessionDir, { recursive: true, force: true });
+      // `metas` was read before the deletion; a dropped hold is reported, never silent.
+      const holdWarning = blockedHoldPrunedWarning(
+        candidate.sessionId,
+        metas.get(candidate.sessionId),
+      );
+      if (holdWarning !== null) {
+        process.stderr.write(`${holdWarning}\n`);
+      }
       if (verbose) {
         process.stdout.write(
           `Pruned: ${candidate.sessionId} ` +

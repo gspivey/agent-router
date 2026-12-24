@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import * as fc from 'fast-check';
 import {
   selectSessionsToPrune,
+  blockedHoldPrunedWarning,
   type SessionDirEntry,
   type PruneInput,
 } from '../../src/prune-sessions.js';
@@ -61,6 +62,44 @@ function makeInput(overrides: Partial<PruneInput> = {}): PruneInput {
 // ---------------------------------------------------------------------------
 // Unit tests
 // ---------------------------------------------------------------------------
+
+describe('testBlockedHoldPrunedWarningForUnreleasedBlockedSession', () => {
+  it('names the session id and item of an unreleased blocked session', () => {
+    const meta = makeMeta({ status: 'blocked', blocked: { item: '151a' } });
+    const line = blockedHoldPrunedWarning('sess-1', meta);
+    expect(line).not.toBeNull();
+    expect(line).toContain('blocked_hold_pruned');
+    expect(line).toContain('sess-1');
+    expect(line).toContain('151a');
+  });
+
+  it('uses a null item for a run-wide hold', () => {
+    const meta = makeMeta({ status: 'blocked', blocked: {} });
+    const line = blockedHoldPrunedWarning('sess-2', meta);
+    expect(line).not.toBeNull();
+    expect(line).toContain('sess-2');
+    expect(line).toContain('item=null');
+  });
+
+  it('returns null for a released blocked session', () => {
+    const meta = makeMeta({ status: 'blocked', blocked: { item: '151a', released_at: NOW - 5 } });
+    expect(blockedHoldPrunedWarning('sess-3', meta)).toBeNull();
+  });
+
+  it('returns null for an active session', () => {
+    const meta = makeMeta({ status: 'active', terminal_at: undefined, blocked: { item: '151a' } });
+    expect(blockedHoldPrunedWarning('sess-4', meta)).toBeNull();
+  });
+
+  it('returns null for a completed session', () => {
+    const meta = makeMeta({ status: 'completed', blocked: { item: '151a' } });
+    expect(blockedHoldPrunedWarning('sess-5', meta)).toBeNull();
+  });
+
+  it('returns null when no meta was read', () => {
+    expect(blockedHoldPrunedWarning('sess-6', undefined)).toBeNull();
+  });
+});
 
 describe('selectSessionsToPrune', () => {
   it('returns empty when no entries', () => {
