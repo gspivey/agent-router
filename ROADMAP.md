@@ -38,16 +38,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 
 
-### 206. Disk hold of a continuing run
-
-Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement task 2.1. Depends on item 205 (`checkDiskSpace` and the config field).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 2.1
-- [ ] Complete · PR: —
-
----
-
 ### 207. Disk hold at `startRun` and its `ls` display
 
 Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -159,6 +149,17 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 206. Disk hold of a continuing run
+
+Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 2.1. Depends on item 205 (`checkDiskSpace` and the config field).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 2.1
+- [x] Complete · PR: #284
+
+---
+
 
 ### 205. Disk check and config
 
