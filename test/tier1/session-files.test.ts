@@ -849,3 +849,37 @@ describe('parseBlockedReport (ROADMAP 187, task 1.2)', () => {
     );
   });
 });
+
+describe('writeBlockedReleasedAt (papercuts W2 task 12.2)', () => {
+  function freshFiles() {
+    return createSessionFiles(fs.mkdtempSync(path.join(os.tmpdir(), 'session-files-rel-')));
+  }
+
+  it('testWriteBlockedReleasedAtOnTerminalSession', () => {
+    const files = freshFiles();
+    files.createSession('sess-rel-1', 'prompt');
+    files.updateMeta('sess-rel-1', {
+      status: 'blocked',
+      termination_reason: 'blocked',
+      completed_at: 1_700_000_100,
+      blocked: { item: '151a', reason_code: 'access' },
+    });
+
+    files.writeBlockedReleasedAt('sess-rel-1', 1_700_000_200);
+
+    const meta = files.readMeta('sess-rel-1');
+    expect(meta.status).toBe('blocked');
+    expect(meta.blocked).toEqual({ item: '151a', reason_code: 'access', released_at: 1_700_000_200 });
+  });
+
+  it('testWriteBlockedReleasedAtWithoutBlockedThrows', () => {
+    const files = freshFiles();
+    files.createSession('sess-rel-2', 'prompt');
+    files.updateMeta('sess-rel-2', { status: 'completed', completed_at: 1_700_000_100 });
+
+    expect(() => files.writeBlockedReleasedAt('sess-rel-2', 1_700_000_200)).toThrow(
+      'Session sess-rel-2 has no blocked object',
+    );
+    expect(files.readMeta('sess-rel-2').blocked).toBeUndefined();
+  });
+});

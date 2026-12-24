@@ -35,15 +35,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ---
 
-### 198. Hold derivation and release writer
-
-Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement tasks 12.1, 12.2. Depends on item 195 (`meta.item`).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 12.1, 12.2
-- [ ] Complete · PR: —
-
----
 
 ### 199. `unhold` operation and command
 
@@ -226,6 +217,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 198. Hold derivation and release writer
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement tasks 12.1, 12.2. Depends on item 195 (`meta.item`).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 12.1, 12.2
+- [x] Complete · PR: #277
+
+---
 
 ### 197. One-shot item selection
 
