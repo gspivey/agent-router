@@ -233,3 +233,63 @@ describe('check watchdog — check-runs 403 falls back to Actions and statuses (
     expect(watchdog.getCiHealth()).toEqual({ degraded_repos: [REPO], blind_repos: [REPO] });
   });
 });
+
+describe('check watchdog — CI-start nudge (papercuts W2 task 7.2, Req 3.1, 3.2)', () => {
+  /** Router-sourced prompts the session received, read from prompts.log. */
+  function readRouterPrompts(sessionId: string): string[] {
+    const prompts = fs.readFileSync(path.join(rootDir, 'sessions', sessionId, 'prompts.log'), 'utf-8');
+    return prompts.trim().split('\n').map((l) => JSON.parse(l))
+      .filter((l: { source: string }) => l.source === 'router')
+      .map((l: { prompt: string }) => l.prompt);
+  }
+
+  /** A registered PR whose check-runs are empty and whose combined status answers as given. */
+  async function registerEmptyPr(branch: string, statuses: Array<{ context: string; state: string }>) {
+    const handle = await mgr.createSession('Fix CI', REPO);
+    const prNumber = await fakeGitHub.createInitialPR(REPO, branch, 'ci start', 'body');
+    await mgr.registerPR(handle.sessionId, REPO, prNumber);
+    const pr = await github.getPullState('testowner', 'testrepo', prNumber);
+    if (pr.headSha === null) throw new Error('fixture PR has no head sha');
+    fakeGitHub.setCannedResponse('GET', `/repos/testowner/testrepo/commits/${pr.headSha}/status`, {
+      status: 200,
+      body: { statuses },
+    });
+    return { sessionId: handle.sessionId, sha: pr.headSha };
+  }
+
+  it('nudges once after check-runs and statuses stay empty for 15 minutes', async () => {
+    const { sessionId, sha } = await registerEmptyPr('feat-ci-start', []);
+
+    let clock = 0;
+    const nudging = createCheckWatchdog({ github, sessionMgr: mgr, sessionFiles: sf, log, now: () => clock });
+    await nudging.poll();
+    clock = 14 * 60_000;
+    await nudging.poll();
+    await sleep(50);
+    expect(readRouterPrompts(sessionId)).toHaveLength(0);
+
+    clock = 15 * 60_000;
+    await nudging.poll();
+    await sleep(100);
+    clock = 30 * 60_000;
+    await nudging.poll();
+    await sleep(100);
+
+    expect(readRouterPrompts(sessionId)).toEqual([
+      `CI did not start on ${sha.slice(0, 7)}. Call report_outcome with outcome blocked.`,
+    ]);
+  });
+
+  it('sends no nudge while a commit status is pending', async () => {
+    const { sessionId } = await registerEmptyPr('feat-ci-start-pending', [{ context: 'lint', state: 'pending' }]);
+
+    let clock = 0;
+    const nudging = createCheckWatchdog({ github, sessionMgr: mgr, sessionFiles: sf, log, now: () => clock });
+    await nudging.poll();
+    clock = 20 * 60_000;
+    await nudging.poll();
+    await sleep(100);
+
+    expect(readRouterPrompts(sessionId)).toHaveLength(0);
+  });
+});
