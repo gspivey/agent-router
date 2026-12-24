@@ -24,6 +24,8 @@ import { createApp } from './server.js';
 import { createCliServer } from './cli-server.js';
 import type { CliServer } from './cli-server.js';
 import { createGitHubClient, createTokenResolver, resolveSessionTokenEnv } from './github.js';
+import type { GitHubClient } from './github.js';
+import { fireOneShotCron } from './one-shot-item.js';
 import { createDaemonTokenStore } from './daemon-token.js';
 import { createVerifier } from './verify-session.js';
 import { createKiroAdapter } from './adapters/kiro.js';
@@ -33,7 +35,6 @@ import {
   composeCheckRunPrompt,
   composeReviewCommentPrompt,
   composeCommandTriggerPrompt,
-  composeCronPrompt,
 } from './prompt.js';
 import type { CheckRunPayload, ReviewCommentPayload, IssueCommentPayload } from './prompt.js';
 import { createWebApp, startWebServer } from './web-server.js';
@@ -206,8 +207,9 @@ function setupCronJobs(deps: {
   sessionFiles: ReturnType<typeof import('./session-files.js').createSessionFiles>;
   continuousRunner: ContinuousRunner;
   log: Logger;
+  github: GitHubClient;
 }): cron.ScheduledTask[] {
-  const { config, db, sessionMgr, sessionFiles, continuousRunner, log } = deps;
+  const { config, db, sessionMgr, sessionFiles, continuousRunner, log, github } = deps;
   const tasks: cron.ScheduledTask[] = [];
 
   for (const cronEntry of config.cron) {
@@ -215,7 +217,7 @@ function setupCronJobs(deps: {
     const paused = state !== null && state.paused;
 
     const task = cron.schedule(cronEntry.schedule, () => {
-      void handleCronFire(cronEntry, config, sessionMgr, sessionFiles, continuousRunner, log, db);
+      void handleCronFire(cronEntry, config, sessionMgr, sessionFiles, continuousRunner, log, db, github);
     }, { scheduled: !paused });
     tasks.push(task);
     log.info('Cron job registered', { name: cronEntry.name, schedule: cronEntry.schedule, repo: cronEntry.repo, paused });
@@ -236,6 +238,7 @@ async function handleCronFire(
   continuousRunner: ContinuousRunner,
   log: Logger,
   db: Database,
+  github: GitHubClient,
 ): Promise<void> {
   const cronLog = log.child({ cron_name: cronEntry.name, repo: cronEntry.repo });
 
@@ -299,12 +302,22 @@ async function handleCronFire(
       // is recorded as a run stopped with 'item_failed' before it rethrows.
     }
   } else {
-    // Existing one-shot path
-    const prompt = composeCronPrompt(promptContent, cronEntry.repo);
+    // One-shot path: the daemon picks the first open ROADMAP item and names it in the prompt
+    // and in meta.item (papercuts W2 task 11.1, design C12).
     try {
-      const handle = await sessionMgr.createSession(prompt, cronEntry.repo);
-      db.setLastFiredAt(cronEntry.name, Math.floor(Date.now() / 1000));
-      cronLog.info('Cron session created', { session_id: handle.sessionId, promptFile: cronEntry.promptFile });
+      const sessionId = await fireOneShotCron({
+        github,
+        sessionMgr,
+        log: cronLog,
+        repo: cronEntry.repo,
+        promptContent,
+        markFired: () => db.setLastFiredAt(cronEntry.name, Math.floor(Date.now() / 1000)),
+        roadmapPath: repoConfig?.roadmapPath,
+        baseBranch: repoConfig?.baseBranch,
+      });
+      if (sessionId !== null) {
+        cronLog.info('Cron session created', { session_id: sessionId, promptFile: cronEntry.promptFile });
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       cronLog.error('Failed to create cron session', { error: msg });
@@ -999,7 +1012,7 @@ async function main(): Promise<void> {
   log.info('HTTP server listening', { port: config.port });
 
   // ---- Task 19.3: Register cron jobs ----
-  let cronTasks = setupCronJobs({ config, db, sessionMgr, sessionFiles, continuousRunner, log });
+  let cronTasks = setupCronJobs({ config, db, sessionMgr, sessionFiles, continuousRunner, log, github });
 
   // Start CLI IPC server on Unix socket (reuses the single socketPath computed
   // before the session manager — no second, divergent computation).
@@ -1117,7 +1130,7 @@ async function main(): Promise<void> {
       sessionMgr,
       sessionFiles,
       log,
-      handleCronFire: (entry) => { void handleCronFire(entry, configHolder.current, sessionMgr, sessionFiles, continuousRunner, log, db); },
+      handleCronFire: (entry) => { void handleCronFire(entry, configHolder.current, sessionMgr, sessionFiles, continuousRunner, log, db, github); },
     });
 
     // Rebuild adapter map (new sessions pick up adapter changes; active sessions unaffected)

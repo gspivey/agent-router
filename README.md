@@ -344,8 +344,9 @@ Cron mode lets the daemon spawn agent sessions on a schedule — no incoming web
 
 1. Checks if an active session already exists for that repo. If yes, skips (webhook-triggered sessions take precedence; concurrent sessions on the same repo aren't allowed).
 2. Checks that the last session for this repo ended in a clean state (`completed`). If it ended `failed` or `abandoned`, skips and logs a warning — manual re-trigger required.
-3. Reads the `promptFile` from disk and uses its contents verbatim as the session prompt.
-4. Spawns a new session.
+3. Reads the `promptFile` from disk and uses its contents as the session prompt.
+4. For a repo without `continuous: true`, reads the repo's `ROADMAP.md` (on `development`), picks the first open `### <id>.` item, and names it in the prompt (`Work on ROADMAP item <id>.`) and in the session's `meta.item`. If the ROADMAP cannot be fetched or has no open item, skips and logs a warning; the cron stays unfired.
+5. Spawns a new session.
 
 **Setup:**
 

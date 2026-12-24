@@ -35,16 +35,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ---
 
-### 197. One-shot item selection
-
-Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement task 11.1. Depends on item 195 (`meta.item` and the prompt line).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 11.1
-- [ ] Complete · PR: —
-
----
-
 ### 198. Hold derivation and release writer
 
 Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -236,6 +226,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 197. One-shot item selection
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 11.1. Depends on item 195 (`meta.item` and the prompt line).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 11.1
+- [x] Complete · PR: #276
+
+---
 
 ### 196. Runner item selection
 
