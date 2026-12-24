@@ -32,7 +32,7 @@ function makeGitHub(): GitHubClient {
     getPullState: vi.fn().mockRejectedValue(new Error('not used')),
     mergePullRequest: vi.fn().mockRejectedValue(new Error('not used')),
     getCheckRunsForRef: vi.fn().mockResolvedValue([]),
-    getFileContents: vi.fn().mockResolvedValue('- [ ] Task A\n- [ ] Task B\n'),
+    getFileContents: vi.fn().mockResolvedValue('### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n'),
   };
 }
 

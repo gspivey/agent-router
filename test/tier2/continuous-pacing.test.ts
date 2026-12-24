@@ -90,7 +90,7 @@ function buildRunner(): { runner: ContinuousRunner } {
       });
     },
     log,
-    github: staticRoadmapGitHub('- [ ] Task A\n- [ ] Task B\n'),
+    github: staticRoadmapGitHub('### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n'),
     sessionTimeout: {
       inactivityMinutes: 60,
       maxLifetimeMinutes: 60,
@@ -109,7 +109,7 @@ function buildRunner(): { runner: ContinuousRunner } {
   runner = createContinuousRunner({
     getConfig: () => config,
     sessionMgr: mgr,
-    github: staticRoadmapGitHub('- [ ] Task A\n- [ ] Task B\n'),
+    github: staticRoadmapGitHub('### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n'),
     log,
   });
   return { runner };

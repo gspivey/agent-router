@@ -17,7 +17,8 @@ import type { SessionManager } from './session-mgr.js';
 import { AGENT_END_REASON_TURN_END } from './session-mgr.js';
 import type { GitHubClient } from './github.js';
 import { GitHubApiError } from './github.js';
-import { parseRoadmap, findNextTask } from './roadmap.js';
+import { parseRoadmap, pickFirstOpenItem, unnamedOpenTasks } from './roadmap.js';
+import type { RoadmapTask } from './roadmap.js';
 import { composeCronPrompt } from './prompt.js';
 import { isPacingBlocked, loadPacingState } from './pacing-gate.js';
 
@@ -172,6 +173,17 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
   // Private helpers
   // ---------------------------------------------------------------------------
 
+  /** Open tasks with no `### <id>.` heading cannot be picked; warn about each so they are not skipped silently. */
+  function _logUnnamedTasks(repo: string, tasks: readonly RoadmapTask[]): void {
+    for (const task of unnamedOpenTasks(tasks)) {
+      log.warn('Continuous runner: skipped ROADMAP task with no item heading', {
+        repo,
+        line: task.line + 1,
+        task: task.text,
+      });
+    }
+  }
+
   function _stopRun(repo: string, stopReason: ContinuousRunStopReason): void {
     const state = runs.get(repo);
     if (state === undefined) return;
@@ -308,7 +320,8 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
         return;
       }
 
-      const nextTask = findNextTask(tasks);
+      _logUnnamedTasks(repo, tasks);
+      const nextTask = pickFirstOpenItem(tasks);
 
       if (nextTask === null) {
         // Queue is empty
@@ -356,8 +369,10 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       const spawnTrigger: RunTrigger = opts.retry === true ? 'retry' : state.trigger;
       try {
         const handle = await sessionMgr.createSession(
-          composeCronPrompt(promptContent, repo),
+          composeCronPrompt(promptContent, repo, { id: nextTask.item, held: [] }),
           repo,
+          undefined,
+          nextTask.item,
         );
         state.phase = 'session_active';
         state.current_session_id = handle.sessionId;
@@ -366,6 +381,7 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
           continuous_run_repo: repo,
           items_completed_before_this_item: state.items_completed,
           next_task: nextTask.text,
+          item: nextTask.item,
           session_id: handle.sessionId,
           trigger: spawnTrigger,
         });
@@ -419,19 +435,21 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       const roadmapPath = repoConfig.roadmapPath ?? 'ROADMAP.md';
       const baseBranch = repoConfig.baseBranch ?? 'development';
 
-      let initialUncheckedCount = 0;
+      // A failed fetch throws before any run state or session exists, so nothing is recorded.
+      let roadmapContent: string;
       try {
-        const roadmapContent = await github.getFileContents(owner, name, roadmapPath, baseBranch);
-        const tasks = parseRoadmap(roadmapContent);
-        initialUncheckedCount = tasks.filter((t) => !t.checked).length;
+        roadmapContent = await github.getFileContents(owner, name, roadmapPath, baseBranch);
       } catch (err: unknown) {
-        log.warn('Continuous runner: could not fetch initial ROADMAP count, using 0', {
+        log.error('Continuous runner: failed to fetch ROADMAP in startRun', {
           repo,
           error: err instanceof Error ? err.message : String(err),
         });
-        // Non-fatal: we still start the run; no-progress detection may be imprecise
-        initialUncheckedCount = 0;
+        throw err;
       }
+      const tasks = parseRoadmap(roadmapContent);
+      const initialUncheckedCount = tasks.filter((t) => !t.checked).length;
+      _logUnnamedTasks(repo, tasks);
+      const nextTask = pickFirstOpenItem(tasks);
 
       const state: ContinuousRunState = {
         repo,
@@ -449,6 +467,12 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       };
       runs.set(repo, state);
 
+      if (nextTask === null) {
+        // Every open item is absent or checked: record the run stopped, spawn nothing.
+        _stopRun(repo, 'queue_empty');
+        return;
+      }
+
       // Pacing gate: hold the first spawn while the Claude usage windows are nearly used
       if (_pacingBlocked(repo)) {
         _holdForPacing(repo, state);
@@ -458,8 +482,10 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       // Spawn the first session
       try {
         const handle = await sessionMgr.createSession(
-          composeCronPrompt(promptContent, repo),
+          composeCronPrompt(promptContent, repo, { id: nextTask.item, held: [] }),
           repo,
+          undefined,
+          nextTask.item,
         );
         state.current_session_id = handle.sessionId;
         state.phase = 'session_active';

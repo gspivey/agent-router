@@ -153,9 +153,9 @@ const CRON_ENTRY: CronConfig = {
 describe('ROADMAP 148: verified merge hands off to the continuous runner', () => {
   it('a merged PR with an idle agent (no complete_session) starts the next session within the grace period', async () => {
     const github = makeFakeGitHub([
-      '- [ ] Task A\n- [ ] Task B\n', // startRun: 2 unchecked
-      '- [x] Task A\n- [ ] Task B\n', // after S1: 1 unchecked → progress
-      '- [x] Task A\n- [x] Task B\n', // after S2: 0 unchecked → queue_empty
+      '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n', // startRun: 2 unchecked
+      '### 1.\n- [x] Task A\n### 2.\n- [ ] Task B\n', // after S1: 1 unchecked → progress
+      '### 1.\n- [x] Task A\n### 2.\n- [x] Task B\n', // after S2: 0 unchecked → queue_empty
     ]);
     const { mgr, runner, verify } = buildHarness(github);
 

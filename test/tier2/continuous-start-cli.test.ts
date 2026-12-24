@@ -100,7 +100,7 @@ function ipcRequest(socketPath: string, req: Record<string, unknown>): Promise<R
 describe('P2.67b: start-continuous over the CLI socket', () => {
   it('starts a run with trigger cli, then refuses a second start while it runs', async () => {
     await kiro.loadScenario(SINGLE_UPDATE_THEN_SILENT);
-    const github = staticRoadmapGitHub('- [ ] Task A\n- [ ] Task B\n');
+    const github = staticRoadmapGitHub('### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n');
 
     mgr = createSessionManager({
       db,

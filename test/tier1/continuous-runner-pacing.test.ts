@@ -18,7 +18,7 @@ import type { AgentRouterConfig, RepoConfig } from '../../src/config.js';
 
 const MIN = 60_000;
 const REPO_KEY = 'myorg/myrepo';
-const ROADMAP = '- [ ] Task A\n- [ ] Task B\n';
+const ROADMAP = '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n';
 
 function makeLogger(): Logger & { warn: ReturnType<typeof vi.fn>; info: ReturnType<typeof vi.fn> } {
   return {
@@ -158,7 +158,7 @@ describe('pacing hold: first spawn', () => {
     const github = makeGitHub();
     (github.getFileContents as ReturnType<typeof vi.fn>)
       .mockResolvedValueOnce(ROADMAP)
-      .mockResolvedValue('- [x] Task A\n- [ ] Task B\n');
+      .mockResolvedValue('### 1.\n- [x] Task A\n### 2.\n- [ ] Task B\n');
     const { mgr, runner } = build(makeConfig({ pacingFilePath: pacingPath }), makeLogger(), github);
     await startHeld(runner); // not blocked: first session created
     expect(mgr.createSessionCalls).toHaveLength(1);

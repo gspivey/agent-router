@@ -295,7 +295,8 @@ async function handleCronFire(
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       cronLog.error('Continuous run failed to start', { cronName: cronEntry.name, error: msg });
-      // Run is already stopped with 'item_failed' inside startRun
+      // startRun throws before any run is recorded when the ROADMAP fetch fails; a spawn failure
+      // is recorded as a run stopped with 'item_failed' before it rethrows.
     }
   } else {
     // Existing one-shot path

@@ -32,7 +32,7 @@ function makeLogger(): Logger {
   return log;
 }
 
-function makeGitHub(roadmapContent: string | Error = '- [ ] Task A\n- [ ] Task B\n'): GitHubClient {
+function makeGitHub(roadmapContent: string | Error = '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n'): GitHubClient {
   return {
     getPullState: vi.fn().mockRejectedValue(new Error('not used')),
     mergePullRequest: vi.fn().mockRejectedValue(new Error('not used')),
@@ -45,17 +45,17 @@ function makeGitHub(roadmapContent: string | Error = '- [ ] Task A\n- [ ] Task B
 }
 
 function makeSessionMgr(): SessionManager & {
-  createSessionCalls: Array<{ prompt: string; repo: string }>;
+  createSessionCalls: Array<{ prompt: string; repo: string; item?: string }>;
   hasActiveFor: Set<string>;
 } {
-  const createSessionCalls: Array<{ prompt: string; repo: string }> = [];
+  const createSessionCalls: Array<{ prompt: string; repo: string; item?: string }> = [];
   const hasActiveFor = new Set<string>();
 
   const mgr: SessionManager & { createSessionCalls: typeof createSessionCalls; hasActiveFor: typeof hasActiveFor } = {
     createSessionCalls,
     hasActiveFor,
-    async createSession(prompt: string, repo?: string) {
-      createSessionCalls.push({ prompt, repo: repo ?? '' });
+    async createSession(prompt: string, repo?: string, _readRepos?: string[], item?: string) {
+      createSessionCalls.push({ prompt, repo: repo ?? '', ...(item !== undefined ? { item } : {}) });
       return { sessionId: `sess-${createSessionCalls.length}` } as import('../../src/session-mgr.js').SessionHandle;
     },
     hasActiveSessionForRepo(repo: string): boolean {
@@ -180,6 +180,84 @@ describe('startRun', () => {
     expect(state!.status).toBe('stopped');
     expect(state!.stop_reason).toBe('item_failed');
   });
+
+  it('testRunnerPassesItemToCreateSession: the first open item is written to meta through createSession', async () => {
+    const mgr = makeSessionMgr();
+    const github = makeGitHub('### 151a.\n- [x] Done\n### 151b.\n- [ ] Next\n');
+    const runner = createContinuousRunner({
+      getConfig: () => makeConfig(),
+      sessionMgr: mgr as unknown as SessionManager,
+      github,
+      log: makeLogger(),
+    });
+    await runner.startRun({ ...CRON_ENTRY, promptFile }, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
+
+    expect(mgr.createSessionCalls).toHaveLength(1);
+    expect(mgr.createSessionCalls[0]!.item).toBe('151b');
+  });
+
+  it('testRunnerPromptNamesItem: the spawned prompt contains the item line after the Repository line', async () => {
+    const mgr = makeSessionMgr();
+    const runner = createContinuousRunner({
+      getConfig: () => makeConfig(),
+      sessionMgr: mgr as unknown as SessionManager,
+      github: makeGitHub('### 151a.\n- [ ] Work\n'),
+      log: makeLogger(),
+    });
+    await runner.startRun({ ...CRON_ENTRY, promptFile }, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
+
+    expect(mgr.createSessionCalls[0]!.prompt).toContain('Repository: myorg/myrepo\n\nWork on ROADMAP item 151a.\n');
+  });
+
+  it('testStartRunThrowsOnRoadmapFetchFailure: a failed ROADMAP fetch throws and records no run or session', async () => {
+    const mgr = makeSessionMgr();
+    const runner = createContinuousRunner({
+      getConfig: () => makeConfig(),
+      sessionMgr: mgr as unknown as SessionManager,
+      github: makeGitHub(new Error('network down')),
+      log: makeLogger(),
+    });
+
+    await expect(
+      runner.startRun({ ...CRON_ENTRY, promptFile }, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron'),
+    ).rejects.toThrow('network down');
+    expect(mgr.createSessionCalls).toHaveLength(0);
+    expect(runner.getRunState('myorg/myrepo')).toBeNull();
+  });
+
+  it('testStartRunStopsQueueEmptyWithoutOpenItem: no open item records the run stopped with queue_empty and spawns nothing', async () => {
+    const mgr = makeSessionMgr();
+    const runner = createContinuousRunner({
+      getConfig: () => makeConfig(),
+      sessionMgr: mgr as unknown as SessionManager,
+      github: makeGitHub('### 151a.\n- [x] Done\n'),
+      log: makeLogger(),
+    });
+    await runner.startRun({ ...CRON_ENTRY, promptFile }, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
+
+    expect(mgr.createSessionCalls).toHaveLength(0);
+    const state = runner.getRunState('myorg/myrepo');
+    expect(state!.status).toBe('stopped');
+    expect(state!.stop_reason).toBe('queue_empty');
+  });
+
+  it('testRunnerLogsSkippedTaskWithoutItem: an open task with no item heading is logged at warn and not picked', async () => {
+    const mgr = makeSessionMgr();
+    const log = makeLogger();
+    const runner = createContinuousRunner({
+      getConfig: () => makeConfig(),
+      sessionMgr: mgr as unknown as SessionManager,
+      github: makeGitHub('- [ ] Loose task\n### 151a.\n- [ ] Named task\n'),
+      log,
+    });
+    await runner.startRun({ ...CRON_ENTRY, promptFile }, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
+
+    expect(mgr.createSessionCalls[0]!.item).toBe('151a');
+    expect(log.warn).toHaveBeenCalledWith(
+      'Continuous runner: skipped ROADMAP task with no item heading',
+      { repo: 'myorg/myrepo', line: 1, task: 'Loose task' },
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -194,8 +272,8 @@ describe('notifySessionEnded', () => {
     let callCount = 0;
     vi.spyOn(github, 'getFileContents').mockImplementation(async () => {
       callCount++;
-      if (callCount === 1) return '- [ ] Task A\n- [ ] Task B\n'; // initial: 2 unchecked
-      return '- [x] Task A\n- [ ] Task B\n'; // continuation: 1 unchecked (decreased!)
+      if (callCount === 1) return '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n'; // initial: 2 unchecked
+      return '### 1.\n- [x] Task A\n### 2.\n- [ ] Task B\n'; // continuation: 1 unchecked (decreased!)
     });
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
@@ -356,7 +434,7 @@ describe('requestStop', () => {
   it('clears pending timer and stops immediately when in pending phase', async () => {
     const mgr = makeSessionMgr();
     // Return a ROADMAP with one item ticked after start so continuation can proceed
-    const github = makeGitHub('- [x] Task A\n- [ ] Task B\n');
+    const github = makeGitHub('### 1.\n- [x] Task A\n### 2.\n- [ ] Task B\n');
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
@@ -427,9 +505,9 @@ describe('_continueRun internal stop conditions', () => {
     vi.spyOn(github, 'getFileContents').mockImplementation(async () => {
       callCount++;
       // startRun initial fetch: 1 unchecked; continuation fetch: 0 unchecked
-      if (callCount === 1) return '- [ ] Task A\n'; // initial fetch in startRun
-      if (callCount === 2) return '- [x] Task A\n'; // continuation after merged (unchecked: 0, decreased from 1)
-      return '- [x] Task A\n';
+      if (callCount === 1) return '### 1.\n- [ ] Task A\n'; // initial fetch in startRun
+      if (callCount === 2) return '### 1.\n- [x] Task A\n'; // continuation after merged (unchecked: 0, decreased from 1)
+      return '### 1.\n- [x] Task A\n';
     });
 
     const runner = createContinuousRunner({
@@ -449,13 +527,42 @@ describe('_continueRun internal stop conditions', () => {
     expect(state!.stop_reason).toBe('queue_empty');
   });
 
+  it('testContinuationStopsQueueEmptyWithoutOpenItem: an unchecked task with no item is not picked, so the run stops queue_empty', async () => {
+    const mgr = makeSessionMgr();
+    const github = makeGitHub();
+    let callCount = 0;
+    vi.spyOn(github, 'getFileContents').mockImplementation(async () => {
+      callCount++;
+      // startRun: two open items under item 1. Continuation: one item is done and the other
+      // sits under a non-item heading, so unchecked count drops but nothing can be picked.
+      if (callCount === 1) return '### 1.\n- [ ] A\n- [ ] B\n';
+      return '### 1.\n- [x] A\n### Notes\n- [ ] B\n';
+    });
+
+    const runner = createContinuousRunner({
+      getConfig: () => makeConfig(),
+      sessionMgr: mgr as unknown as SessionManager,
+      github,
+      log: makeLogger(),
+    });
+    await runner.startRun({ ...CRON_ENTRY, promptFile }, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
+
+    runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'merged');
+    await vi.runAllTimersAsync();
+
+    expect(mgr.createSessionCalls).toHaveLength(1);
+    const state = runner.getRunState('myorg/myrepo');
+    expect(state!.status).toBe('stopped');
+    expect(state!.stop_reason).toBe('queue_empty');
+  });
+
   it('stops with roadmap_fetch_failed on 429/5xx from GitHub', async () => {
     const mgr = makeSessionMgr();
     const github = makeGitHub();
     let callCount = 0;
     vi.spyOn(github, 'getFileContents').mockImplementation(async () => {
       callCount++;
-      if (callCount === 1) return '- [ ] Task A\n- [ ] Task B\n'; // initial startRun fetch
+      if (callCount === 1) return '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n'; // initial startRun fetch
       const err = Object.assign(new Error('Rate limited'), { status: 429, body: '' });
       Object.setPrototypeOf(err, (await import('../../src/github.js')).GitHubApiError.prototype);
       throw err;
@@ -484,7 +591,7 @@ describe('_continueRun internal stop conditions', () => {
     let callCount = 0;
     vi.spyOn(github, 'getFileContents').mockImplementation(async () => {
       callCount++;
-      if (callCount === 1) return '- [ ] Task A\n- [ ] Task B\n';
+      if (callCount === 1) return '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n';
       throw new Error('network error');
     });
 
@@ -509,7 +616,7 @@ describe('_continueRun internal stop conditions', () => {
     const mgr = makeSessionMgr();
     const github = makeGitHub();
     // Both calls return 2 unchecked items — the session didn't tick anything
-    vi.spyOn(github, 'getFileContents').mockResolvedValue('- [ ] Task A\n- [ ] Task B\n');
+    vi.spyOn(github, 'getFileContents').mockResolvedValue('### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n');
 
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
@@ -535,7 +642,7 @@ describe('_continueRun internal stop conditions', () => {
     // Both fetches return the same unchecked count to trigger no_progress
     // (simulating that stopRequested is already true when _continueRun runs)
     vi.spyOn(github, 'getFileContents').mockImplementation(async () => {
-      return '- [ ] Task A\n- [ ] Task B\n';
+      return '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n';
     });
 
     const runner = createContinuousRunner({
@@ -628,7 +735,7 @@ describe('listRuns', () => {
 describe('shutdown', () => {
   it('sets shuttingDown and clears pending timers', async () => {
     const mgr = makeSessionMgr();
-    const github = makeGitHub('- [x] Task A\n- [ ] Task B\n');
+    const github = makeGitHub('### 1.\n- [x] Task A\n### 2.\n- [ ] Task B\n');
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
@@ -674,7 +781,7 @@ describe('shutdown', () => {
     let initialResolved = false;
     const startPromise = runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
     if (resolveFetch) {
-      resolveFetch('- [ ] Task A\n');
+      resolveFetch('### 1.\n- [ ] Task A\n');
       initialResolved = true;
     }
     await startPromise;
@@ -692,14 +799,14 @@ describe('shutdown', () => {
     expect(shutdownDone).toBe(false);
 
     // Resolve the fetch — the continuation should complete and shutdown should resolve
-    resolveFetch('- [x] Task A\n- [ ] Task B\n');
+    resolveFetch('### 1.\n- [x] Task A\n### 2.\n- [ ] Task B\n');
     await shutdownPromise;
     expect(shutdownDone).toBe(true);
   });
 
   it('beginShutdown clears a pending timer synchronously (task 10.1, Requirement 8.4)', async () => {
     const mgr = makeSessionMgr();
-    const github = makeGitHub('- [x] Task A\n- [ ] Task B\n');
+    const github = makeGitHub('### 1.\n- [x] Task A\n### 2.\n- [ ] Task B\n');
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
       sessionMgr: mgr as unknown as SessionManager,
@@ -726,7 +833,7 @@ describe('shutdown', () => {
     let resolveFetch: (value: string) => void = () => {};
     vi.spyOn(github, 'getFileContents').mockImplementation(async () => {
       fetchCalls += 1;
-      if (fetchCalls === 1) return '- [ ] Task A\n';
+      if (fetchCalls === 1) return '### 1.\n- [ ] Task A\n';
       return new Promise<string>((resolve) => {
         resolveFetch = resolve;
       });
@@ -747,7 +854,7 @@ describe('shutdown', () => {
 
     // beginShutdown alone (no shutdown()) must stop the continuation once the fetch returns.
     runner.beginShutdown();
-    resolveFetch('- [ ] Task B\n');
+    resolveFetch('### 2.\n- [ ] Task B\n');
     await vi.runAllTimersAsync();
 
     expect(mgr.createSessionCalls).toHaveLength(1);
@@ -926,7 +1033,7 @@ describe('P2.67b: run trigger and current config', () => {
 
   it('reads the repo config at call time so a hot reload reaches the next spawn', async () => {
     let current = makeConfig();
-    const github = makeGitHub('- [ ] Task A\n- [ ] Task B\n');
+    const github = makeGitHub('### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n');
     const runner = createContinuousRunner({
       getConfig: () => current,
       sessionMgr: makeSessionMgr() as unknown as SessionManager,

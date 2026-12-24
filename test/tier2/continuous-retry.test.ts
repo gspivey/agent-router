@@ -84,7 +84,7 @@ async function waitUntil(pred: () => boolean, timeoutMs: number, intervalMs = 50
 describe('P2.67a: continuous run retries a timed-out session', () => {
   it('spawns a second session on the same item after the backoff, with no CLI input', async () => {
     await kiro.loadScenario(SINGLE_UPDATE_THEN_SILENT);
-    const github = staticRoadmapGitHub('- [ ] Task A\n- [ ] Task B\n');
+    const github = staticRoadmapGitHub('### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n');
 
     // Forward reference so the session-end hook can reach the runner
     let runnerRef: ContinuousRunner | undefined;

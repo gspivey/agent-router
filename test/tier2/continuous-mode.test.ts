@@ -189,9 +189,9 @@ describe('T2-CONT-1: happy path (two items)', () => {
     // 1: _continueRun after S1 merges: 1 unchecked (S1 ticked its item → progress)
     // 2: _continueRun after S2 merges: 0 unchecked → queue_empty
     const github = makeFakeGitHub([
-      '- [ ] Task A\n- [ ] Task B\n',  // call 0: startRun
-      '- [x] Task A\n- [ ] Task B\n',  // call 1: after S1 (1 unchecked < 2 → progress)
-      '- [x] Task A\n- [x] Task B\n',  // call 2: after S2 (0 unchecked < 1 → queue_empty)
+      '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n',  // call 0: startRun
+      '### 1.\n- [x] Task A\n### 2.\n- [ ] Task B\n',  // call 1: after S1 (1 unchecked < 2 → progress)
+      '### 1.\n- [x] Task A\n### 2.\n- [x] Task B\n',  // call 2: after S2 (0 unchecked < 1 → queue_empty)
     ]);
 
     const { mgr, runner } = buildHarness(github);
@@ -211,6 +211,8 @@ describe('T2-CONT-1: happy path (two items)', () => {
       }
       expect(typeof s1Id).toBe('string');
       expect(s1Id).not.toBeNull();
+      // The daemon picked the first open item and wrote it to the session meta (papercuts W2 task 10.1)
+      expect(sf.readMeta(s1Id!).item).toBe('1');
 
       // Complete S1 with 'merged' (simulates MCP complete_session tool)
       await mgr.completeSession(s1Id!, 'merged');
@@ -262,8 +264,8 @@ describe('T2-CONT-2: item failure stops chain', () => {
     // 0: startRun initial fetch: 2 unchecked
     // 1: _continueRun after S1 merges: 1 unchecked (< 2 → progress, S2 starts)
     const github = makeFakeGitHub([
-      '- [ ] Task A\n- [ ] Task B\n',  // call 0: startRun
-      '- [x] Task A\n- [ ] Task B\n',  // call 1: after S1 (1 unchecked < 2)
+      '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n',  // call 0: startRun
+      '### 1.\n- [x] Task A\n### 2.\n- [ ] Task B\n',  // call 1: after S1 (1 unchecked < 2)
     ]);
 
     const { mgr, runner } = buildHarness(github);
@@ -339,7 +341,7 @@ describe('T2-CONT-3: stop-continuous between items', () => {
     // This is the correct and deterministic test for T2-CONT-3: the requestStop flag is
     // checked synchronously in notifySessionEnded before any setTimeout is queued.
     const github = makeFakeGitHub([
-      '- [ ] Task A\n- [ ] Task B\n',  // call 0: startRun initial fetch
+      '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n',  // call 0: startRun initial fetch
       // No subsequent calls expected: stop happens before _continueRun fetches
     ]);
 
@@ -425,8 +427,8 @@ describe('T2-CONT-6: non-continuous repo unaffected', () => {
 
     // GitHub fake: returns a ROADMAP but should never be called for non-cont repo
     const github = makeFakeGitHub([
-      '- [ ] Task A\n- [ ] Task B\n',
-      '- [x] Task A\n- [ ] Task B\n',
+      '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n',
+      '### 1.\n- [x] Task A\n### 2.\n- [ ] Task B\n',
     ]);
 
     // Build a harness for the non-continuous repo
@@ -522,7 +524,7 @@ describe('T2-CONT-6: non-continuous repo unaffected', () => {
 describe('T2-CONT-7: ls includes continuous run state', () => {
   it('list_sessions response includes continuous_runs with only REQ-4.2 fields', async () => {
     const github = makeFakeGitHub([
-      '- [ ] Task A\n- [ ] Task B\n',  // startRun initial fetch
+      '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n',  // startRun initial fetch
     ]);
 
     const { mgr, runner } = buildHarness(github);
