@@ -121,7 +121,7 @@ describe('daemon shutdown aborts a session that is still starting (Tier 2, task 
       sessionFiles: sf,
       acpSpawner: (sessionId: string) => holdingSpawner(sessionId),
       log,
-      github: staticRoadmapGitHub('- [ ] Task A\n- [ ] Task B\n'),
+      github: staticRoadmapGitHub('### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n'),
       sessionTimeout: {
         inactivityMinutes: 60,
         maxLifetimeMinutes: 60,
@@ -135,7 +135,7 @@ describe('daemon shutdown aborts a session that is still starting (Tier 2, task 
     runner = createContinuousRunner({
       getConfig: () => config,
       sessionMgr: mgr,
-      github: staticRoadmapGitHub('- [ ] Task A\n- [ ] Task B\n'),
+      github: staticRoadmapGitHub('### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n'),
       log,
     });
 

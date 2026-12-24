@@ -18,7 +18,7 @@ import type { AgentRouterConfig } from '../../src/config.js';
 
 const MIN = 60_000;
 const REPO_KEY = 'myorg/myrepo';
-const ROADMAP = '- [ ] Task A\n- [ ] Task B\n';
+const ROADMAP = '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n';
 
 let tmpDir: string;
 let promptFile: string;
