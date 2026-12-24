@@ -35,16 +35,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 ---
 
-### 195. Item meta, prompt and item mismatch
-
-Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement task 9.1. Depends on item 194 (item ids in `parseRoadmap`) and item 189 (the outcome sink).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 9.1
-- [ ] Complete · PR: —
-
----
-
 ### 196. Runner item selection
 
 Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -256,6 +246,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 195. Item meta, prompt and item mismatch
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 9.1. Depends on item 194 (item ids in `parseRoadmap`) and item 189 (the outcome sink).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 9.1
+- [x] Complete · PR: #274
+
+---
 
 ### 194. ROADMAP item parser
 

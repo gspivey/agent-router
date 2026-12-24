@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import * as fc from 'fast-check';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as url from 'node:url';
 import {
   composeCheckRunPrompt,
   composeReviewCommentPrompt,
@@ -201,6 +204,41 @@ describe('composeCronPrompt', () => {
   it('trims whitespace from prompt file content', () => {
     const result = composeCronPrompt('  \n  Do the thing.  \n  ', 'org/repo');
     expect(result).toContain('Do the thing.');
+  });
+});
+
+// Papercuts W2 task 9.1 (design C10): the daemon names the ROADMAP item in the prompt.
+describe('composeCronPrompt with an item (papercuts W2 task 9.1)', () => {
+  const ROOT = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '../..');
+
+  it('testComposeCronPromptNamesItem: names the item between the Repository line and the content', () => {
+    const result = composeCronPrompt('Do the thing.', 'org/repo', { id: '151b', held: [] });
+    expect(result).toContain('Work on ROADMAP item 151b.');
+    expect(result).not.toContain('Held items');
+    const repoAt = result.indexOf('Repository: org/repo');
+    const itemAt = result.indexOf('Work on ROADMAP item 151b.');
+    const bodyAt = result.indexOf('Do the thing.');
+    expect(repoAt).toBeLessThan(itemAt);
+    expect(itemAt).toBeLessThan(bodyAt);
+  });
+
+  it('testComposeCronPromptListsHeldItems: lists held ids after the skip-list label', () => {
+    const result = composeCronPrompt('Do the thing.', 'org/repo', { id: '151b', held: ['151a', '152'] });
+    expect(result).toContain('Work on ROADMAP item 151b.');
+    expect(result).toContain('Held items (skip these): 151a, 152.');
+  });
+
+  it('testComposeCronPromptWithoutItemUnchanged: no item gives the original layout exactly', () => {
+    const result = composeCronPrompt('Do the thing.', 'org/repo');
+    expect(result).toBe(['Scheduled cron session.', 'Repository: org/repo', '', 'Do the thing.'].join('\n'));
+  });
+
+  it('testPromptDefersItemChoiceToDaemon: §2 obeys the named item and no longer selects unconditionally', () => {
+    const md = fs.readFileSync(path.join(ROOT, 'prompts/agent-router.md'), 'utf8');
+    const section = md.slice(md.indexOf('## 2. Roadmap Selection'), md.indexOf('## 3.'));
+    expect(section).toContain('Work on ROADMAP item');
+    expect(section).toContain('Held items (skip these)');
+    expect(section).not.toContain('The agent MUST select the **first** entry');
   });
 });
 

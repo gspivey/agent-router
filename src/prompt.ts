@@ -93,6 +93,19 @@ export function composeCommandTriggerPrompt(payload: IssueCommentPayload): strin
   ].join('\n');
 }
 
-export function composeCronPrompt(promptFileContent: string, repo: string): string {
-  return [`Scheduled cron session.`, `Repository: ${repo}`, ``, promptFileContent.trim()].join('\n');
+export function composeCronPrompt(
+  promptFileContent: string,
+  repo: string,
+  item?: { id: string; held: readonly string[] },
+): string {
+  // Without an item the output is exactly the original layout. With one, the item lines sit
+  // between the Repository line and the prompt-file content (papercuts W2 task 9.1, design C10).
+  const itemLines: string[] = [];
+  if (item !== undefined) {
+    itemLines.push(``, `Work on ROADMAP item ${item.id}.`);
+    if (item.held.length > 0) {
+      itemLines.push(`Held items (skip these): ${item.held.join(', ')}.`);
+    }
+  }
+  return [`Scheduled cron session.`, `Repository: ${repo}`, ...itemLines, ``, promptFileContent.trim()].join('\n');
 }

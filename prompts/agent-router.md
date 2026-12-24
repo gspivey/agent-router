@@ -47,9 +47,13 @@ report, not a credential problem to wrangle — see §8.
 
 ## 2. Roadmap Selection
 
-The agent MUST select the **first** entry in `ROADMAP.md` whose completion checkbox is
-unchecked (`- [ ] Complete`). The agent MUST implement exactly that one item and open exactly
-one PR in this session. The agent MUST NOT begin a second item.
+When the session message contains the line `Work on ROADMAP item <id>.`, the agent MUST
+implement exactly that item. The agent MUST NOT work on any id named after
+`Held items (skip these):` in the same message, and MUST NOT select another entry. Only when the message has no
+such line (a webhook- or CLI-started session) does the agent select the **first** entry in
+`ROADMAP.md` whose completion checkbox is unchecked (`- [ ] Complete`). In either case the agent
+MUST implement exactly one item and open exactly one PR in this session. The agent MUST NOT
+begin a second item.
 
 Each ROADMAP item carries a `Spec:` line. There are two forms and the agent MUST read the
 referenced material before writing any code:
