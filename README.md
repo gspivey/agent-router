@@ -426,7 +426,7 @@ agent-router unhold --repo <owner/repo> [--item <id>]  # Release a held item (al
 
 `unhold` only releases holds; it does not restart a stopped run. Run `start-continuous` afterwards, or wait for the next cron fire.
 
-`agent-router ls` truncates session IDs to their first 8 characters for column width. Other commands accept the truncated form as a prefix when there's no ambiguity. When a continuous run is active for a repo, `ls` shows a `Continuous runs:` section above the session table with status, items completed, and the active session ID. A run held by the `pacing` gate (its usage file is nearly used) shows `held_pacing` in the stop-reason column until a re-check releases it. Sessions belonging to a continuous run show a `[CONT]` badge in the ID column.
+`agent-router ls` truncates session IDs to their first 8 characters for column width. Other commands accept the truncated form as a prefix when there's no ambiguity. When a continuous run is active for a repo, `ls` shows a `Continuous runs:` section above the session table with status, items completed, and the active session ID. A run held by the `pacing` gate (its usage file is nearly used) shows `held_pacing` in the stop-reason column until a re-check releases it. A run held because the agent-runs disk is below `minFreeDiskGb` shows `disk_low` in the same column, with no session, until a re-check finds enough free space. Sessions belonging to a continuous run show a `[CONT]` badge in the ID column.
 
 ## How it works
 

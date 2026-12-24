@@ -6,12 +6,13 @@
  *
  * Spec: .kiro/specs/continuous-mode-papercuts-w4/ · task 8.2
  */
+import { continuousRunStopLabel } from './run-state-label.js';
 
 /** The fields of a continuous-run DTO that the `ls` line shows. */
 export interface ContinuousRunLine {
   repo: string;
   status: 'running' | 'stopped';
-  /** `held_pacing` while a running run is held by the pacing gate. */
+  /** `held_pacing` or `disk_low` while a running run is held by its gate. */
   phase?: string;
   stop_reason?: string;
   items_completed: number;
@@ -30,7 +31,7 @@ export function formatTime(unixSeconds: number): string {
 
 /**
  * Pure: one `agent-router ls` line for a continuous run (no trailing newline). A held run shows
- * `held_pacing` in the stop-reason column.
+ * its hold (`held_pacing` or `disk_low`) in the stop-reason column.
  */
 export function formatContinuousRunLine(run: ContinuousRunLine): string {
   const statusLabel = run.status === 'running' ? 'RUNNING' : 'STOPPED';
@@ -43,11 +44,8 @@ export function formatContinuousRunLine(run: ContinuousRunLine): string {
     : run.stopped_at !== undefined
       ? `stopped ${formatTime(run.stopped_at)}`
       : '';
-  const stopReasonLabel = run.stop_reason !== undefined
-    ? `  ${run.stop_reason}`
-    : run.phase === 'held_pacing'
-      ? '  held_pacing'
-      : '';
+  const stopLabel = continuousRunStopLabel(run);
+  const stopReasonLabel = stopLabel !== '' ? `  ${stopLabel}` : '';
 
   return [
     `  ${run.repo.padEnd(30)}`,

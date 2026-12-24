@@ -32,7 +32,7 @@ Rules for every task:
     - Depends on: 1.1
     - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.12, 1.13, 5.1_
 - [ ] 3. Disk hold at `startRun` and its `ls` display (pull request 3)
-  - [ ] 3.1 Hold a run at `startRun` and show the hold in `ls` (C2)
+  - [x] 3.1 Hold a run at `startRun` and show the hold in `ls` (C2)
     - In `startRun`, after `runs.set(repo, state)` and before `createSession`, run the same disk gate and `_holdForDisk` (the run stays `running` and `startRun` returns normally; it is resumed through `_continueRun`, so its spawn log is the one that carries `resumed_from_disk_hold`). Create `src/run-state-label.ts` with `runStateLabel(run)` and `continuousRunStopLabel(run)` of design C2; in `bin/agent-router.ts` give `ContinuousRunDTOLike` the field `phase?: string` and use `continuousRunStopLabel(run)` for the stop-reason column in `renderContinuousRuns` (`:373`).
     - Tests: `test/tier1/continuous-runner-disk.test.ts`: `testRunHeldAtStartRunResumesWithoutNoProgress`, `testStartRunLowDiskCreatesNoSession`. `test/tier1/run-state-label.test.ts`: `testRunStateLabelCases`, `testContinuousRunStopLabelShowsDiskLow`. The ROADMAP strings of these tests use the `- [ ] Complete` form from the start, so the strict grammar of pull request 7 changes nothing here.
     - Creates: `src/run-state-label.ts`, `test/tier1/run-state-label.test.ts`

@@ -339,6 +339,24 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
     pendingTimers.set(repo, timer);
   }
 
+  /**
+   * The disk gate of a spawn, shared by startRun and _continueRun: true when a low or unreadable
+   * disk held the spawn. With minFreeDiskGb 0 it passes without reading reaper.agentRunsDir.
+   */
+  function _heldForDisk(repo: string, state: ContinuousRunState): boolean {
+    const minFreeDiskGb = getConfig().minFreeDiskGb ?? DEFAULT_MIN_FREE_DISK_GB;
+    if (minFreeDiskGb <= 0) return false;
+    const check = checkDiskSpace({
+      dir: getConfig().reaper.agentRunsDir,
+      minFreeDiskGb,
+      statfs,
+      log,
+    });
+    if (check.ok) return false;
+    _holdForDisk(repo, state, check);
+    return true;
+  }
+
   async function _continueRun(repo: string, opts: { retry?: boolean; afterBlocked?: boolean } = {}): Promise<void> {
     pendingTimers.delete(repo);
 
@@ -446,20 +464,7 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       }
 
       // Disk gate: no spawn while the agent-runs disk is low or its free space cannot be read.
-      // With minFreeDiskGb 0 the gate passes without reading reaper.agentRunsDir.
-      const minFreeDiskGb = getConfig().minFreeDiskGb ?? DEFAULT_MIN_FREE_DISK_GB;
-      if (minFreeDiskGb > 0) {
-        const check = checkDiskSpace({
-          dir: getConfig().reaper.agentRunsDir,
-          minFreeDiskGb,
-          statfs,
-          log,
-        });
-        if (!check.ok) {
-          _holdForDisk(repo, state, check);
-          return;
-        }
-      }
+      if (_heldForDisk(repo, state)) return;
       const resumedFromHold = state.disk_low_seen;
       state.disk_low_seen = false;
 
@@ -601,6 +606,10 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
         _stopRun(repo, _unpickedStopReason(tasks));
         return;
       }
+
+      // Disk gate, as in _continueRun: a low disk holds the first spawn; the run stays running
+      // and its re-check resumes through _continueRun.
+      if (_heldForDisk(repo, state)) return;
 
       // Pacing gate: hold the first spawn while the Claude usage windows are nearly used
       if (_pacingBlocked(repo)) {

@@ -110,8 +110,10 @@ describe('papercuts W3 2.1: a continuing run is held on a low disk', () => {
       },
     });
 
+    // The check starts off so the first startRun spawns; the threshold is raised below, before
+    // the retry continuation runs.
     const config = {
-      minFreeDiskGb: UNREACHABLE_MIN_FREE_GB,
+      minFreeDiskGb: 0,
       reaper: { agentRunsDir: rootDir },
       repos: [{ owner: OWNER, name: REPO_NAME, continuous: true, baseBranch: 'development' }],
     } as unknown as AgentRouterConfig;
@@ -134,10 +136,10 @@ describe('papercuts W3 2.1: a continuing run is held on a low disk', () => {
       promptFile: path.join(rootDir, 'prompt.md'),
     };
 
-    // startRun has no disk gate in this item, so the first session starts.
     await runner.startRun(cronEntry, repoConfig, 'cron');
     const s1 = runner.getRunState(REPO)!.current_session_id!;
     expect(s1).toBeTruthy();
+    config.minFreeDiskGb = UNREACHABLE_MIN_FREE_GB;
 
     // The first session idles out; the 200 ms retry continuation finds the disk low and holds.
     await waitUntil(() => runner!.getRunState(REPO)?.phase === 'disk_low', 15_000);
@@ -154,4 +156,59 @@ describe('papercuts W3 2.1: a continuing run is held on a low disk', () => {
     expect(sf.listSessions()).toHaveLength(1);
     expect(runner.listRuns()[0]!.phase).toBe('disk_low');
   }, 30_000);
+
+  it('startRun on a low disk creates no session and holds the run in disk_low', async () => {
+    const github = staticRoadmapGitHub('### 1.\n- [ ] Complete\n### 2.\n- [ ] Complete\n');
+    mgr = createSessionManager({
+      db,
+      sessionFiles: sf,
+      acpSpawner: (sessionId: string) => {
+        const cfg = kiro.spawnConfig();
+        return spawnACPClient(cfg.command, cfg.args, {
+          ...cfg.env,
+          AGENT_ROUTER_SESSION_ID: sessionId,
+        });
+      },
+      log,
+      github,
+      sessionTimeout: {
+        inactivityMinutes: 60,
+        maxLifetimeMinutes: 60,
+        gracePeriodAfterMergeSeconds: 60,
+      },
+    });
+
+    const config = {
+      minFreeDiskGb: UNREACHABLE_MIN_FREE_GB,
+      reaper: { agentRunsDir: rootDir },
+      repos: [{ owner: OWNER, name: REPO_NAME, continuous: true, baseBranch: 'development' }],
+    } as unknown as AgentRouterConfig;
+
+    runner = createContinuousRunner({
+      getConfig: () => config,
+      sessionFiles: sf,
+      sessionMgr: mgr,
+      github,
+      log,
+    });
+
+    const repoConfig: RepoConfig = { owner: OWNER, name: REPO_NAME, continuous: true, baseBranch: 'development' };
+    const cronEntry: CronConfig = {
+      name: 'nightly',
+      schedule: '0 2 * * *',
+      repo: REPO,
+      promptFile: path.join(rootDir, 'prompt.md'),
+    };
+
+    await runner.startRun(cronEntry, repoConfig, 'cron');
+
+    const state = runner.getRunState(REPO)!;
+    expect(state.status).toBe('running');
+    expect(state.stop_reason).toBeUndefined();
+    expect(state.phase).toBe('disk_low');
+    expect(state.current_session_id).toBeNull();
+    expect(state.disk_low_seen).toBe(true);
+    expect(sf.listSessions()).toHaveLength(0);
+    expect(runner.listRuns()[0]!.phase).toBe('disk_low');
+  }, 15_000);
 });
