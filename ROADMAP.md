@@ -38,16 +38,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 
 
-### 209. Cleanup at the timeout, grace-expiry and subprocess-exit end paths
-
-Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement task 5.1. Depends on item 208 (`cleanBuildOutputs`).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 5.1
-- [ ] Complete · PR: —
-
----
-
 ### 210. Cleanup at the terminate, shutdown and failed-resume end paths
 
 Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -129,6 +119,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 209. Cleanup at the timeout, grace-expiry and subprocess-exit end paths
+
+Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 5.1. Depends on item 208 (`cleanBuildOutputs`).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 5.1
+- [x] Complete · PR: #287
+
+---
 
 ### 208. Build-output cleanup function
 

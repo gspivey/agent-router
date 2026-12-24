@@ -808,6 +808,7 @@ async function main(): Promise<void> {
     extraEnv: mcpExtraEnv,
     useWorkerUid: config.useWorkerUid ?? false,
     agentSocketPath,
+    agentRunsDir: config.reaper.agentRunsDir,
     adapterNameFor: (repo: string | undefined) =>
       (repo ? (adapterMapHolder.current.get(repo) ?? adapter) : adapter).name,
     acpSpawner: (

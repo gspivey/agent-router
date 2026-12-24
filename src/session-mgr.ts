@@ -17,6 +17,7 @@ import type { WorktreeManager } from './worktree-manager.js';
 import type { TokenStore } from './token-store.js';
 import { isValidRepoString } from './token-store.js';
 import type { Reaper } from './reaper.js';
+import { cleanBuildOutputs, type BuildCleanupDeps } from './build-cleanup.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -770,6 +771,14 @@ export function createSessionManager(deps: {
   onSessionEnded?: (sessionId: string, repo: string | undefined, reason: string) => void;
   /** Optional worktree manager for isolated per-session working directories. */
   worktreeManager?: WorktreeManager;
+  /**
+   * Agent-runs directory that build-output cleanup is confined to (continuous-mode-papercuts-w3
+   * task 5.1). Optional so existing call sites compile; the daemon always passes it, and without
+   * it the cleanup is skipped.
+   */
+  agentRunsDir?: string;
+  /** Removal function for build outputs; defaults to cleanBuildOutputs. Test seam. */
+  buildCleanup?: (deps: BuildCleanupDeps) => Promise<string[]>;
   /** Optional Token_Store for project-scoped credential resolution. */
   tokenStore?: TokenStore;
   /** Credential delivery mode. Default: 'env'. */
@@ -814,6 +823,10 @@ export function createSessionManager(deps: {
   const onSessionEnd = deps.onSessionEnd;
   const onSessionEnded = deps.onSessionEnded;
   const worktreeManager = deps.worktreeManager;
+  const agentRunsDir = deps.agentRunsDir;
+  const buildCleanup = deps.buildCleanup ?? cleanBuildOutputs;
+  /** In-flight build-output removal per clone path: at most one per clone (task 5.1). */
+  const buildCleanups = new Map<string, Promise<void>>();
   const tokenStore = deps.tokenStore;
   const credentialMode = deps.credentialMode ?? 'env';
   const reaper = deps.reaper;
@@ -1007,6 +1020,49 @@ export function createSessionManager(deps: {
     } catch {
       // Best effort — meta may not be readable
     }
+  }
+
+  /**
+   * Start the build-output cleanup of a session's clone (continuous-mode-papercuts-w3 C3).
+   * Fire-and-forget: the caller never awaits the removal, and this function never throws. Call it
+   * as the last step of an end path, after the agent process is dead. `ending: true` says the
+   * session is ending, so the cleanup runs even when the terminal meta write failed (a full disk
+   * leaves the meta `active`).
+   */
+  function cleanSessionBuildOutputs(sessionId: string, opts?: { ending?: boolean }): void {
+    if (agentRunsDir === undefined) return;
+    let worktreePath: string | undefined;
+    let status: string | undefined;
+    try {
+      const meta = sessionFiles.readMeta(sessionId);
+      worktreePath = meta.worktree_path;
+      status = meta.status;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log.error('build cleanup skipped: session meta unreadable', { sessionId, error: msg });
+      return;
+    }
+    if (worktreePath === undefined || worktreePath === '') return;
+    if (opts?.ending !== true && status === 'active') return;
+    const clonePath = worktreePath;
+    if (buildCleanups.has(clonePath)) {
+      log.debug('build cleanup already in flight for clone', { sessionId, worktreePath: clonePath });
+      return;
+    }
+    // Deferred by one microtask so a synchronous throw from a test double becomes a logged rejection.
+    const removal: Promise<void> = Promise.resolve()
+      .then(() => buildCleanup({ worktreePath: clonePath, agentRunsDir, log }))
+      .then(
+        () => undefined,
+        (err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          log.error('build cleanup failed', { sessionId, worktreePath: clonePath, error: msg });
+        },
+      )
+      .finally(() => {
+        buildCleanups.delete(clonePath);
+      });
+    buildCleanups.set(clonePath, removal);
   }
 
   /** Max daemon-restart resumes for a shutdown-marked session before it is abandoned. */
@@ -1416,10 +1472,12 @@ export function createSessionManager(deps: {
     markTerminalAndNotifyReaper(sessionId);
     onSessionEnd?.(sessionId);
 
-    acp.kill().catch((err: unknown) => {
-      const msg = err instanceof Error ? err.message : String(err);
-      log.error(killFailureMessage, { sessionId, error: msg });
-    });
+    acp.kill()
+      .catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        log.error(killFailureMessage, { sessionId, error: msg });
+      })
+      .finally(() => cleanSessionBuildOutputs(sessionId, { ending: true }));
   }
 
   // --- Turn-end close timer (C1; papercuts W1 tasks 2.1 and 2.2) -----------
@@ -2037,6 +2095,7 @@ export function createSessionManager(deps: {
             const alreadyTerminalHandle = registry.get(sessionId);
             fireOnSessionEnded(sessionId, alreadyTerminalHandle?.repo ?? undefined, meta.termination_reason ?? 'unknown');
             registry.remove(sessionId);
+            cleanSessionBuildOutputs(sessionId, { ending: true });
             return;
           }
 
@@ -2085,6 +2144,7 @@ export function createSessionManager(deps: {
         fireOnSessionEnded(sessionId, normalExitHandle?.repo ?? undefined, normalExitReason);
         registry.remove(sessionId);
         markTerminalAndNotifyReaper(sessionId);
+        cleanSessionBuildOutputs(sessionId, { ending: true });
         onSessionEnd?.(sessionId);
       })
       .catch(() => {});
@@ -2132,10 +2192,13 @@ export function createSessionManager(deps: {
       removeSessionWorktree(sessionId);
       sessionStates.delete(sessionId);
 
-      handle.acp.kill().catch((err: unknown) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        log.error('Failed to kill session after grace period', { sessionId, error: msg });
-      });
+      handle.acp
+        .kill()
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          log.error('Failed to kill session after grace period', { sessionId, error: msg });
+        })
+        .finally(() => cleanSessionBuildOutputs(sessionId, { ending: true }));
     }, gracePeriodMs);
 
     state.graceTimer = graceTimer;
@@ -2186,10 +2249,13 @@ export function createSessionManager(deps: {
       markTerminalAndNotifyReaper(sessionId);
       onSessionEnd?.(sessionId);
 
-      acp.kill().catch((err: unknown) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        log.error('Failed to kill max-lifetime session', { sessionId, error: msg });
-      });
+      acp
+        .kill()
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          log.error('Failed to kill max-lifetime session', { sessionId, error: msg });
+        })
+        .finally(() => cleanSessionBuildOutputs(sessionId, { ending: true }));
     }, maxLifetimeMs);
 
     state.lifetimeTimer = timer;
