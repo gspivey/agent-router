@@ -96,6 +96,48 @@ export function shouldLogDegraded(lastLoggedAtMs: number | undefined, nowMs: num
 }
 
 // ---------------------------------------------------------------------------
+// CI-start nudge (papercuts W2 C8)
+// ---------------------------------------------------------------------------
+
+/** How long check-runs and the combined status must both stay empty before the CI-start nudge. */
+export const CI_START_NUDGE_DELAY_MS = 900_000;
+/** Leading characters of the head SHA written in the CI-start nudge. */
+export const CI_START_NUDGE_SHA_LENGTH = 7;
+
+/** One poll's answers for a head SHA. `combinedStatus` and `statusCount` are null when the combined status was not fetched. */
+export interface CiStartObservation {
+  checkRunsStatus: number;
+  checkRunCount: number;
+  combinedStatus: number | null;
+  statusCount: number | null;
+}
+
+/**
+ * Advance the empty-duration count for one head SHA. An observation is empty when check-runs
+ * is 200 with no runs and the combined status is 200 with no statuses. Any other observation
+ * restarts the count. The nudge is due when the count has run for `CI_START_NUDGE_DELAY_MS`
+ * and the SHA was not nudged yet.
+ */
+export function evaluateCiStartNudge(input: {
+  observation: CiStartObservation;
+  firstEmptyAt: number | undefined;
+  nudged: boolean;
+  now: number;
+}): { due: boolean; firstEmptyAt: number | undefined } {
+  const o = input.observation;
+  const empty = o.checkRunsStatus === 200 && o.checkRunCount === 0 && o.combinedStatus === 200 && o.statusCount === 0;
+  if (!empty) return { due: false, firstEmptyAt: undefined };
+  const firstEmptyAt = input.firstEmptyAt ?? input.now;
+  const due = !input.nudged && input.now - firstEmptyAt >= CI_START_NUDGE_DELAY_MS;
+  return { due, firstEmptyAt };
+}
+
+/** The CI-start nudge text; `headSha` is cut to `CI_START_NUDGE_SHA_LENGTH` characters. */
+export function ciStartNudgePrompt(headSha: string): string {
+  return `CI did not start on ${headSha.slice(0, CI_START_NUDGE_SHA_LENGTH)}. Call report_outcome with outcome blocked.`;
+}
+
+// ---------------------------------------------------------------------------
 // CheckWatchdog — interval-based poller
 // ---------------------------------------------------------------------------
 
@@ -137,6 +179,11 @@ export function createCheckWatchdog(deps: {
   // In-memory set of already-delivered nudge keys
   const nudgedChecks = new Set<string>();
 
+  // CI-start nudge (C8), keyed `<repo>@<headSha>`: when the empty-duration count started, and
+  // the SHAs already nudged. shortcut: both maps are in memory, so a restart restarts the count.
+  const ciStartEmptySince = new Map<string, number>();
+  const ciStartNudged = new Set<string>();
+
   // Per repo, while its latest check-runs answer was 403 or 404. `blind` is set when the
   // fallback signal was unknown too. A repo leaves the map on 200 or when a poll stops seeing it.
   const ciRepoState = new Map<string, { blind: boolean }>();
@@ -156,17 +203,63 @@ export function createCheckWatchdog(deps: {
     log.warn(msg, fields);
   }
 
-  /** Check-runs first; the actions and combined-status fallbacks only when check-runs is 403 or 404. */
+  /**
+   * Check-runs first. The actions and combined-status fallbacks run only when check-runs is 403
+   * or 404. The combined status also runs when check-runs is 200 with no runs, for the CI-start nudge.
+   */
   async function probeCi(owner: string, repo: string, sha: string): Promise<CiProbes> {
     const checkRuns = await github.probeCheckRuns(owner, repo, sha);
-    if (checkRuns.status !== 403 && checkRuns.status !== 404) {
+    const fallback = checkRuns.status === 403 || checkRuns.status === 404;
+    const emptyCheckRuns = checkRuns.status === 200 && checkRuns.data?.length === 0;
+    if (!fallback && !emptyCheckRuns) {
       return { checkRuns, actions: null, combined: null };
     }
     const [actions, combined] = await Promise.all([
-      github.probeActionsRuns(owner, repo, sha),
+      fallback ? github.probeActionsRuns(owner, repo, sha) : Promise.resolve(null),
       github.probeCombinedStatus(owner, repo, sha),
     ]);
     return { checkRuns, actions, combined };
+  }
+
+  /**
+   * CI-start nudge (C8). Advance the empty-duration count for one head SHA and inject the nudge
+   * once it is due. A failed injection keeps the count, so the next poll retries.
+   */
+  async function trackCiStart(sessionId: string, repoFull: string, headSha: string, probes: CiProbes): Promise<void> {
+    const key = `${repoFull}@${headSha}`;
+    const combined = probes.combined;
+    if (probes.checkRuns.status === 200 && combined !== null && combined.status !== 200) {
+      warnRateLimited(unknownLoggedAt, `${repoFull}|combined_status`, 'ci_signal_unknown', {
+        repo: repoFull,
+        source: 'combined_status',
+        status: combined.status,
+      });
+    }
+
+    const observation: CiStartObservation = {
+      checkRunsStatus: probes.checkRuns.status,
+      checkRunCount: probes.checkRuns.data?.length ?? 0,
+      combinedStatus: combined?.status ?? null,
+      statusCount: combined?.data?.statuses.length ?? null,
+    };
+    const nudged = ciStartNudged.has(key);
+    const result = evaluateCiStartNudge({
+      observation,
+      firstEmptyAt: ciStartEmptySince.get(key),
+      nudged,
+      now: now(),
+    });
+    if (result.firstEmptyAt === undefined || nudged) {
+      ciStartEmptySince.delete(key);
+    } else {
+      ciStartEmptySince.set(key, result.firstEmptyAt);
+    }
+    if (!result.due) return;
+
+    await sessionMgr.injectPrompt(sessionId, ciStartNudgePrompt(headSha), 'router');
+    ciStartNudged.add(key);
+    ciStartEmptySince.delete(key);
+    log.info('Check watchdog: CI-start nudge delivered', { sessionId, repo: repoFull, headSha });
   }
 
   /** Record a repo's CI membership and write its rate-limited CI-signal log lines. */
@@ -234,6 +327,7 @@ export function createCheckWatchdog(deps: {
           const probes = await probeCi(owner, repo, pullState.headSha);
           const signal = resolveCiSignal(probes.checkRuns, probes.actions, probes.combined);
           recordCiSignal(pr.repo, probes, signal);
+          await trackCiStart(sessionId, pr.repo, pullState.headSha, probes);
 
           const checkRuns = signal.runs;
           if (!allTerminal(checkRuns)) continue;

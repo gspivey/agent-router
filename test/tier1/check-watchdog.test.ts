@@ -8,6 +8,10 @@ import {
   shouldLogDegraded,
   createCheckWatchdog,
   CI_DEGRADED_LOG_INTERVAL_MS,
+  CI_START_NUDGE_DELAY_MS,
+  evaluateCiStartNudge,
+  ciStartNudgePrompt,
+  type CiStartObservation,
   type WatchdogSession,
 } from '../../src/check-watchdog.js';
 import type {
@@ -381,5 +385,194 @@ describe('check watchdog CI health (papercuts W2 task 6.1 getCiHealth)', () => {
     ci.checkRuns = fail(401);
     await h.watchdog.poll();
     expect(h.watchdog.getCiHealth()).toEqual({ degraded_repos: [CI_REPO], blind_repos: [CI_REPO] });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CI-start nudge (papercuts W2 tasks 7.1, 7.2)
+// ---------------------------------------------------------------------------
+
+const EMPTY_OBSERVATION: CiStartObservation = { checkRunsStatus: 200, checkRunCount: 0, combinedStatus: 200, statusCount: 0 };
+
+describe('evaluateCiStartNudge (papercuts W2 task 7.1)', () => {
+  it('testNudgeDueAfterDelay', () => {
+    const first = evaluateCiStartNudge({ observation: EMPTY_OBSERVATION, firstEmptyAt: undefined, nudged: false, now: 1_000 });
+    expect(first).toEqual({ due: false, firstEmptyAt: 1_000 });
+    const later = evaluateCiStartNudge({
+      observation: EMPTY_OBSERVATION,
+      firstEmptyAt: 1_000,
+      nudged: false,
+      now: 1_000 + CI_START_NUDGE_DELAY_MS,
+    });
+    expect(later).toEqual({ due: true, firstEmptyAt: 1_000 });
+  });
+
+  it('testNudgeNotDueBeforeDelay', () => {
+    const r = evaluateCiStartNudge({
+      observation: EMPTY_OBSERVATION,
+      firstEmptyAt: 0,
+      nudged: false,
+      now: CI_START_NUDGE_DELAY_MS - 1,
+    });
+    expect(r).toEqual({ due: false, firstEmptyAt: 0 });
+  });
+
+  it('testNudgeCountRestartsOnNon200', () => {
+    const at = (observation: CiStartObservation) =>
+      evaluateCiStartNudge({ observation, firstEmptyAt: 0, nudged: false, now: CI_START_NUDGE_DELAY_MS * 2 });
+    expect(at({ ...EMPTY_OBSERVATION, checkRunsStatus: 403 })).toEqual({ due: false, firstEmptyAt: undefined });
+    expect(at({ ...EMPTY_OBSERVATION, checkRunsStatus: 500 })).toEqual({ due: false, firstEmptyAt: undefined });
+    expect(at({ ...EMPTY_OBSERVATION, combinedStatus: 500, statusCount: null })).toEqual({ due: false, firstEmptyAt: undefined });
+  });
+
+  it('testNudgeSuppressedWhenStatusesPresent', () => {
+    const withStatus = evaluateCiStartNudge({
+      observation: { ...EMPTY_OBSERVATION, statusCount: 1 },
+      firstEmptyAt: 0,
+      nudged: false,
+      now: CI_START_NUDGE_DELAY_MS * 2,
+    });
+    expect(withStatus).toEqual({ due: false, firstEmptyAt: undefined });
+    const withRuns = evaluateCiStartNudge({
+      observation: { ...EMPTY_OBSERVATION, checkRunCount: 1 },
+      firstEmptyAt: 0,
+      nudged: false,
+      now: CI_START_NUDGE_DELAY_MS * 2,
+    });
+    expect(withRuns).toEqual({ due: false, firstEmptyAt: undefined });
+  });
+
+  it('testNudgeNotRepeatedForNudgedSha', () => {
+    const r = evaluateCiStartNudge({
+      observation: EMPTY_OBSERVATION,
+      firstEmptyAt: 0,
+      nudged: true,
+      now: CI_START_NUDGE_DELAY_MS * 4,
+    });
+    expect(r).toEqual({ due: false, firstEmptyAt: 0 });
+  });
+
+  it('testCiStartNudgePromptText', () => {
+    expect(ciStartNudgePrompt('abc1234def')).toBe('CI did not start on abc1234. Call report_outcome with outcome blocked.');
+  });
+
+  it('testPropertyCiStartNudgeThreshold', () => {
+    const NON_EMPTY: CiStartObservation[] = [
+      { checkRunsStatus: 403, checkRunCount: 0, combinedStatus: null, statusCount: null },
+      { checkRunsStatus: 500, checkRunCount: 0, combinedStatus: null, statusCount: null },
+      { checkRunsStatus: 200, checkRunCount: 1, combinedStatus: null, statusCount: null },
+      { checkRunsStatus: 200, checkRunCount: 0, combinedStatus: 500, statusCount: null },
+      { checkRunsStatus: 200, checkRunCount: 0, combinedStatus: 200, statusCount: 2 },
+    ];
+    fc.assert(
+      fc.property(
+        fc.array(
+          fc.record({
+            empty: fc.boolean(),
+            pick: fc.integer({ min: 0, max: NON_EMPTY.length - 1 }),
+            dt: fc.integer({ min: 0, max: CI_START_NUDGE_DELAY_MS }),
+          }),
+          { maxLength: 30 },
+        ),
+        (steps) => {
+          // Reference model: the count starts at the first empty observation of an unbroken run.
+          let now = 0;
+          let since: number | undefined;
+          for (const step of steps) {
+            now += step.dt;
+            const observation = step.empty ? EMPTY_OBSERVATION : NON_EMPTY[step.pick]!;
+            const result = evaluateCiStartNudge({ observation, firstEmptyAt: since, nudged: false, now });
+            if (step.empty) {
+              since = since ?? now;
+            } else {
+              since = undefined;
+            }
+            const expectedDue = since !== undefined && now - since >= CI_START_NUDGE_DELAY_MS;
+            expect(result.due).toBe(expectedDue);
+            expect(result.firstEmptyAt).toBe(since);
+          }
+        },
+      ),
+      { numRuns: 100 },
+    );
+  });
+});
+
+describe('check watchdog poll sends the CI-start nudge (papercuts W2 task 7.2)', () => {
+  const NUDGE_TEXT = 'CI did not start on abcdef1. Call report_outcome with outcome blocked.';
+  const unknownCombined = (warns: Array<{ msg: string; fields: Record<string, unknown> | undefined }>) =>
+    warns.filter((w) => w.msg === 'ci_signal_unknown' && w.fields?.['source'] === 'combined_status');
+
+  it('testPollInjectsCiStartNudgeOnce', async () => {
+    const h = harness({ checkRuns: ok([]), actions: ok([]), combined: okCombined([]) });
+    h.setNow(0);
+    await h.watchdog.poll();
+    expect(h.prompts).toHaveLength(0);
+
+    h.setNow(CI_START_NUDGE_DELAY_MS);
+    await h.watchdog.poll();
+    expect(h.prompts).toEqual([NUDGE_TEXT]);
+
+    h.setNow(CI_START_NUDGE_DELAY_MS * 3);
+    await h.watchdog.poll();
+    expect(h.prompts).toHaveLength(1);
+  });
+
+  it('testPollNoNudgeWhenStatusesExist', async () => {
+    const h = harness({ checkRuns: ok([]), actions: ok([]), combined: okCombined(['pending']) });
+    h.setNow(0);
+    await h.watchdog.poll();
+    h.setNow(CI_START_NUDGE_DELAY_MS * 2);
+    await h.watchdog.poll();
+    expect(h.prompts).toHaveLength(0);
+  });
+
+  it('testPollNoNudgeWhenCombinedStatusFails', async () => {
+    const h = harness({ checkRuns: ok([]), actions: ok([]), combined: failCombined(500) });
+    h.setNow(0);
+    await h.watchdog.poll();
+    h.setNow(CI_START_NUDGE_DELAY_MS * 2);
+    await h.watchdog.poll();
+    expect(h.prompts).toHaveLength(0);
+    expect(unknownCombined(h.warns)).toEqual([
+      expect.objectContaining({ fields: expect.objectContaining({ repo: CI_REPO, status: 500 }) }),
+    ]);
+  });
+
+  it('testPollCiStartCountRestartsOnCheckRunsNon200', async () => {
+    const ci: FakeCi = { checkRuns: ok([]), actions: ok([]), combined: okCombined([]) };
+    const h = harness(ci);
+    h.setNow(0);
+    await h.watchdog.poll();
+    // Empty for 10 minutes, then check-runs is 403: the count restarts and no nudge is sent.
+    h.setNow(10 * 60_000);
+    ci.checkRuns = fail(403);
+    await h.watchdog.poll();
+    // Empty again from 15 minutes: five minutes later is still short of the delay.
+    ci.checkRuns = ok([]);
+    h.setNow(15 * 60_000);
+    await h.watchdog.poll();
+    h.setNow(20 * 60_000);
+    await h.watchdog.poll();
+    expect(h.prompts).toHaveLength(0);
+    // Fifteen minutes after the restart, the nudge is due.
+    h.setNow(30 * 60_000);
+    await h.watchdog.poll();
+    expect(h.prompts).toEqual([NUDGE_TEXT]);
+  });
+
+  it('testPollLogsUnknownCombinedStatusOncePerInterval', async () => {
+    const h = harness({ checkRuns: ok([]), actions: ok([]), combined: failCombined(500) });
+    h.setNow(0);
+    await h.watchdog.poll();
+    h.setNow(5 * 60_000);
+    await h.watchdog.poll();
+    h.setNow(10 * 60_000);
+    await h.watchdog.poll();
+    expect(unknownCombined(h.warns)).toHaveLength(1);
+    h.setNow(CI_DEGRADED_LOG_INTERVAL_MS);
+    await h.watchdog.poll();
+    expect(unknownCombined(h.warns)).toHaveLength(2);
+    expect(h.prompts).toHaveLength(0);
   });
 });
