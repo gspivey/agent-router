@@ -37,16 +37,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 
 
-### 202. One-shot holds
-
-Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement task 16.1. Depends on items 197 (one-shot item selection) and 198 (hold derivation).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 16.1
-- [ ] Complete · PR: —
-
----
-
 ### 203. Blocked-hold prune warnings
 
 Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -188,6 +178,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 202. One-shot holds
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 16.1. Depends on items 197 (one-shot item selection) and 198 (hold derivation).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 16.1
+- [x] Complete · PR: #281
+
+---
 
 ### 201. Blocked end in the runner
 

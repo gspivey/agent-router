@@ -177,7 +177,7 @@ Rules for every task:
     - Depends on: 14.1
     - _Requirements: 5.4, 5.6, 5.7_
 - [ ] 16. One-shot holds (pull request 16)
-  - [ ] 16.1 Make the one-shot cron path hold-aware (C12)
+  - [x] 16.1 Make the one-shot cron path hold-aware (C12)
     - In `src/one-shot-item.ts` add the optional `sessions` dep and the `all_held` and `run_held` kinds: call `deriveHolds(sessions ?? [], repo)`, return `run_held` when set, pass `holds.items` to `pickFirstOpenItem`, return `all_held` when the pick is `null` but an unchecked task has an `item`, and return the sorted held ids in `picked`. In `handleCronFire` pass `sessions: sessionFiles.listSessions()` to `fireOneShotCron`; its "any other kind" path already creates no session and does not call `markFired`.
     - Tests: `test/tier1/one-shot-item.test.ts`: `testPickOneShotItemSkipsHeldItem`, `testPickOneShotItemRunHeld`, `testPickOneShotItemAllHeld`.
     - Depends on: 11.1, 12.1
