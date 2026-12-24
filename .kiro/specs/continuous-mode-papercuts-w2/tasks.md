@@ -131,7 +131,7 @@ Rules for every task:
     - Depends on: 9.1
     - _Requirements: 4.3, 4.7, 4.8, 4.9_
 - [ ] 11. One-shot item selection (pull request 11)
-  - [ ] 11.1 Pick the item on the one-shot cron path (C12)
+  - [x] 11.1 Pick the item on the one-shot cron path (C12)
     - Create `src/one-shot-item.ts` exporting `OneShotPick` (kinds `picked`, `none`, `fetch_failed`), `pickOneShotItem(deps)` and `fireOneShotCron(deps)` as in design C12, without holds yet; `pickOneShotItem` logs each task from `unnamedOpenTasks` at warn level before picking, and `fireOneShotCron` calls `createSession` and `markFired` only for `picked`. In `src/index.ts` add a `github: GitHubClient` argument to `handleCronFire` (line 256) and to `setupCronJobs` (line 227), pass it at the three call sites (lines 243, 1011, 1129), and replace the one-shot branch body with a call to `fireOneShotCron` (with `repoConfig?.roadmapPath`, `repoConfig?.baseBranch` and `markFired: () => db.setLastFiredAt(cronEntry.name, Math.floor(Date.now() / 1000))`), keeping the existing `try`/`catch` and the `Cron session created` log for a returned session id.
     - Tests: `test/tier1/one-shot-item.test.ts`: `testPickOneShotItemReturnsFirstOpen`, `testPickOneShotItemFetchFailure`, `testPickOneShotItemNoOpenItem`, `testPickOneShotItemDefaultsWithoutRepoConfig`, `testPickOneShotItemLogsSkippedTaskWithoutItem`, `testFireOneShotCronCreatesSessionWithItem`, `testFireOneShotCronSkipsOnFetchFailure` (no `createSession`, no `markFired`), `testFireOneShotCronSkipsWhenNoOpenItem`.
     - Creates: `src/one-shot-item.ts`, `test/tier1/one-shot-item.test.ts`
