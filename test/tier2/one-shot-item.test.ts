@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import * as url from 'node:url';
 import { createSessionFiles, type SessionFiles } from '../../src/session-files.js';
-import { createSessionManager, type SessionManager } from '../../src/session-mgr.js';
+import { createSessionManager, type SessionManager, type SessionBlocker } from '../../src/session-mgr.js';
 import { initDatabase, type Database } from '../../src/db.js';
 import { createLogger, type Logger } from '../../src/log.js';
 import { spawnACPClient } from '../../src/acp.js';
@@ -39,7 +39,7 @@ let sf: SessionFiles;
 let db: Database;
 let log: Logger;
 let kiro: FakeKiroBackend;
-let mgr: SessionManager;
+let mgr: SessionManager & SessionBlocker;
 
 function stubGitHub(content: string): Pick<GitHubClient, 'getFileContents'> {
   return { getFileContents: async () => content };
@@ -107,5 +107,49 @@ describe('one-shot cron item selection (tier 2)', () => {
     expect(sessionId).toBeNull();
     expect(fired).toBe(0);
     expect(sf.listSessions().filter((s) => s.repo === 'myorg/myrepo')).toHaveLength(0);
+  });
+
+  it('skips a held item and names the skip list in the prompt (papercuts W2 task 16.1)', async () => {
+    const roadmap = `${ROADMAP}\n\n### 153. Later item\n\n- [ ] Complete · PR: —`;
+    const first = await mgr.createSession('Earlier work.', 'myorg/myrepo', undefined, '152');
+    await mgr.blockSession(first.sessionId, { item: '152', reason_code: 'toolchain' });
+
+    let fired = 0;
+    const sessionId = await fireOneShotCron({
+      github: stubGitHub(roadmap),
+      sessionMgr: mgr,
+      log,
+      repo: 'myorg/myrepo',
+      promptContent: 'Scheduled work instructions.',
+      markFired: () => { fired += 1; },
+      sessions: sf.listSessions(),
+    });
+
+    expect(sessionId).not.toBeNull();
+    expect(fired).toBe(1);
+    const meta = sf.readMeta(sessionId as string);
+    expect(meta.item).toBe('153');
+    expect(meta.original_prompt).toContain('Work on ROADMAP item 153.');
+    expect(meta.original_prompt).toContain('Held items (skip these): 152.');
+  });
+
+  it('creates no session for a repo with a run-wide hold (papercuts W2 task 16.1)', async () => {
+    const first = await mgr.createSession('Earlier work.', 'myorg/myrepo');
+    await mgr.blockSession(first.sessionId, { reason_code: 'access' });
+
+    let fired = 0;
+    const sessionId = await fireOneShotCron({
+      github: stubGitHub(ROADMAP),
+      sessionMgr: mgr,
+      log,
+      repo: 'myorg/myrepo',
+      promptContent: 'Scheduled work instructions.',
+      markFired: () => { fired += 1; },
+      sessions: sf.listSessions(),
+    });
+
+    expect(sessionId).toBeNull();
+    expect(fired).toBe(0);
+    expect(sf.listSessions().filter((s) => s.repo === 'myorg/myrepo')).toHaveLength(1);
   });
 });

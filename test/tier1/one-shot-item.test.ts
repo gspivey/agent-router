@@ -3,6 +3,7 @@ import { pickOneShotItem, fireOneShotCron } from '../../src/one-shot-item.js';
 import type { Logger } from '../../src/log.js';
 import type { GitHubClient } from '../../src/github.js';
 import type { SessionManager } from '../../src/session-mgr.js';
+import type { SessionMeta } from '../../src/session-files.js';
 
 const ROADMAP = [
   '# ROADMAP',
@@ -153,6 +154,79 @@ describe('fireOneShotCron', () => {
       repo: 'owner/name',
       promptContent: 'Do the work.',
       markFired,
+    });
+    expect(sessionId).toBeNull();
+    expect(sessionMgr.createSession).not.toHaveBeenCalled();
+    expect(markFired).not.toHaveBeenCalled();
+  });
+});
+
+function blockedMeta(
+  id: string,
+  createdAt: number,
+  blocked: { item?: string; released_at?: number },
+): SessionMeta {
+  return {
+    session_id: id,
+    original_prompt: 'p',
+    repo: 'owner/name',
+    status: 'blocked',
+    created_at: createdAt,
+    completed_at: createdAt + 1,
+    prs: [],
+    blocked,
+  };
+}
+
+describe('pickOneShotItem holds (papercuts W2 task 16.1)', () => {
+  it('testPickOneShotItemSkipsHeldItem', async () => {
+    const sessions = [blockedMeta('s-152', 100, { item: '152' })];
+    const result = await pickOneShotItem({
+      github: makeGitHub(ROADMAP), log: makeLog(), repo: 'owner/name', sessions,
+    });
+    expect(result).toEqual({ kind: 'picked', item: '153', held: ['152'] });
+  });
+
+  it('testPickOneShotItemPicksReleasedItemAgain', async () => {
+    const sessions = [blockedMeta('s-152', 100, { item: '152', released_at: 150 })];
+    const result = await pickOneShotItem({
+      github: makeGitHub(ROADMAP), log: makeLog(), repo: 'owner/name', sessions,
+    });
+    expect(result).toEqual({ kind: 'picked', item: '152', held: [] });
+  });
+
+  it('testPickOneShotItemRunHeld', async () => {
+    const sessions = [blockedMeta('s-run', 100, {})];
+    const result = await pickOneShotItem({
+      github: makeGitHub(ROADMAP), log: makeLog(), repo: 'owner/name', sessions,
+    });
+    expect(result).toEqual({ kind: 'run_held' });
+  });
+
+  it('testPickOneShotItemAllHeld', async () => {
+    const sessions = [
+      blockedMeta('s-152', 100, { item: '152' }),
+      blockedMeta('s-153', 200, { item: '153' }),
+    ];
+    const result = await pickOneShotItem({
+      github: makeGitHub(ROADMAP), log: makeLog(), repo: 'owner/name', sessions,
+    });
+    expect(result).toEqual({ kind: 'all_held' });
+  });
+});
+
+describe('fireOneShotCron holds (papercuts W2 task 16.1)', () => {
+  it('testFireOneShotCronSkipsRunHeld', async () => {
+    const sessionMgr = makeSessionMgr();
+    const markFired = vi.fn();
+    const sessionId = await fireOneShotCron({
+      github: makeGitHub(ROADMAP),
+      sessionMgr,
+      log: makeLog(),
+      repo: 'owner/name',
+      promptContent: 'Do the work.',
+      markFired,
+      sessions: [blockedMeta('s-run', 100, {})],
     });
     expect(sessionId).toBeNull();
     expect(sessionMgr.createSession).not.toHaveBeenCalled();
