@@ -268,6 +268,40 @@ describe('disk hold of a continuing run', () => {
     expect(h.runner.listRuns()[0]!.phase).toBeUndefined();
   });
 
+  it('testStartRunLowDiskCreatesNoSession: a low disk at startRun creates no session and holds the run', async () => {
+    const h = setup();
+    h.setFreeGib(5);
+    await h.start();
+
+    const state = h.runner.getRunState(REPO)!;
+    expect(h.createSessionCalls).toHaveLength(0);
+    expect(state.status).toBe('running');
+    expect(state.stop_reason).toBeUndefined();
+    expect(state.phase).toBe('disk_low');
+    expect(state.current_session_id).toBeNull();
+    expect(h.notifyHold).toHaveBeenCalledTimes(1);
+    expect(h.runner.listRuns()[0]!.phase).toBe('disk_low');
+  });
+
+  it('testRunHeldAtStartRunResumesWithoutNoProgress: the re-check after a hold at startRun spawns and does not stop', async () => {
+    const h = setup();
+    h.setFreeGib(5);
+    await h.start();
+
+    h.setFreeGib(100);
+    await vi.advanceTimersByTimeAsync(RECHECK_MS);
+
+    const state = h.runner.getRunState(REPO)!;
+    expect(state.status).toBe('running');
+    expect(state.stop_reason).toBeUndefined();
+    expect(state.current_session_id).toBe('sess-1');
+    expect(h.createSessionCalls).toHaveLength(1);
+    expect(h.log.info).toHaveBeenCalledWith(
+      'Continuous runner: next session started',
+      expect.objectContaining({ session_id: 'sess-1', trigger: 'retry', resumed_from_disk_hold: true }),
+    );
+  });
+
   it('testGateSkipsReaperConfigWhenDisabled: minFreeDiskGb 0 passes the gate without reading the disk', async () => {
     const h = setup({ minFreeDiskGb: 0 });
     await h.start();
