@@ -40,7 +40,7 @@ Rules for every task:
     - Depends on: 2.1
     - _Requirements: 1.1, 1.2, 1.4, 1.11_
 - [ ] 4. Build-output cleanup function (pull request 4)
-  - [ ] 4.1 Add `cleanBuildOutputs` (C3)
+  - [x] 4.1 Add `cleanBuildOutputs` (C3)
     - Create `src/build-cleanup.ts` exporting `BUILD_OUTPUT_DIRS` (`target`, `node_modules`) and `cleanBuildOutputs(deps)` as design C3 gives it: resolve `await fs.promises.realpath(agentRunsDir)` once per call (a failure is logged and nothing is deleted); per directory, one after the other, `await fs.promises.lstat` with `ENOENT` skips quietly, `isStrictChild(target, resolvedParent)` from `src/reaper.ts` returning `false` logs a security violation and leaves the directory, a throw from `isStrictChild` or a rejection of `await fs.promises.rm(dir, { recursive: true, force: true })` is logged and the other directory is still processed. The function is asynchronous (`Promise<string[]>`, the directories it deleted) so a large delete never blocks the daemon's event loop; it never uses `fs.rmSync`.
     - **Property 2: Cleanup confinement** - For any layout of a clone under a temporary agent-runs directory in which `target` and `node_modules` are each absent, a real directory or a symlink to a directory outside it, `cleanBuildOutputs` deletes exactly the real directories, and no path outside the agent-runs directory is ever removed.
     - **Validates: Requirements 2.3, 2.4, 2.5**
