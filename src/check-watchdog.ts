@@ -1,6 +1,12 @@
-import type { GitHubClient, CheckRunSummary, ProbeResult, CombinedStatusSummary } from './github.js';
+import type {
+  GitHubClient,
+  CiProbeClient,
+  CheckRunSummary,
+  ProbeResult,
+  CombinedStatusSummary,
+} from './github.js';
 import type { SessionManager } from './session-mgr.js';
-import type { SessionFiles } from './session-files.js';
+import type { SessionMeta } from './session-files.js';
 import type { Logger } from './log.js';
 
 // ---------------------------------------------------------------------------
@@ -93,28 +99,116 @@ export function shouldLogDegraded(lastLoggedAtMs: number | undefined, nowMs: num
 // CheckWatchdog — interval-based poller
 // ---------------------------------------------------------------------------
 
+/** Repos whose CI signal the watchdog cannot read through check-runs (C6, C7). */
+export interface CiHealth {
+  degraded_repos: string[];
+  blind_repos: string[];
+}
+
 export interface CheckWatchdog {
   poll(): Promise<void>;
   start(intervalMs: number): void;
   stop(): void;
+  getCiHealth(): CiHealth;
+}
+
+/** The session fields the watchdog reads. */
+export type WatchdogSession = Pick<SessionMeta, 'session_id' | 'status' | 'prs'>;
+
+/** The raw probe answers for one head SHA; the fallbacks are null when check-runs did not need them. */
+interface CiProbes {
+  checkRuns: ProbeResult<CheckRunSummary[]>;
+  actions: ProbeResult<CheckRunSummary[]> | null;
+  combined: ProbeResult<CombinedStatusSummary> | null;
 }
 
 export function createCheckWatchdog(deps: {
-  github: GitHubClient;
-  sessionMgr: SessionManager;
-  sessionFiles: SessionFiles;
-  log: Logger;
+  github: Pick<GitHubClient, 'getPullState'> & CiProbeClient;
+  sessionMgr: Pick<SessionManager, 'injectPrompt'> & { getActiveSession(sessionId: string): unknown };
+  sessionFiles: { listSessions(): WatchdogSession[] };
+  log: Pick<Logger, 'info' | 'warn' | 'error'>;
+  /** Clock for the log rate limit; defaults to `Date.now`. */
+  now?: () => number;
 }): CheckWatchdog {
   const { github, sessionMgr, sessionFiles, log } = deps;
+  const now = deps.now ?? Date.now;
   let timer: ReturnType<typeof setInterval> | null = null;
 
   // In-memory set of already-delivered nudge keys
   const nudgedChecks = new Set<string>();
 
+  // Per repo, while its latest check-runs answer was 403 or 404. `blind` is set when the
+  // fallback signal was unknown too. A repo leaves the map on 200 or when a poll stops seeing it.
+  const ciRepoState = new Map<string, { blind: boolean }>();
+  // Last time each rate-limited CI-signal log line was written: by repo, or by repo and source.
+  const degradedLoggedAt = new Map<string, number>();
+  const unknownLoggedAt = new Map<string, number>();
+
+  function warnRateLimited(
+    lastLoggedAt: Map<string, number>,
+    key: string,
+    msg: string,
+    fields: Record<string, unknown>,
+  ): void {
+    const nowMs = now();
+    if (!shouldLogDegraded(lastLoggedAt.get(key), nowMs)) return;
+    lastLoggedAt.set(key, nowMs);
+    log.warn(msg, fields);
+  }
+
+  /** Check-runs first; the actions and combined-status fallbacks only when check-runs is 403 or 404. */
+  async function probeCi(owner: string, repo: string, sha: string): Promise<CiProbes> {
+    const checkRuns = await github.probeCheckRuns(owner, repo, sha);
+    if (checkRuns.status !== 403 && checkRuns.status !== 404) {
+      return { checkRuns, actions: null, combined: null };
+    }
+    const [actions, combined] = await Promise.all([
+      github.probeActionsRuns(owner, repo, sha),
+      github.probeCombinedStatus(owner, repo, sha),
+    ]);
+    return { checkRuns, actions, combined };
+  }
+
+  /** Record a repo's CI membership and write its rate-limited CI-signal log lines. */
+  function recordCiSignal(repoFull: string, probes: CiProbes, signal: CiSignal): void {
+    const checkStatus = probes.checkRuns.status;
+    if (checkStatus === 200) {
+      ciRepoState.delete(repoFull);
+    } else if (checkStatus === 403 || checkStatus === 404) {
+      ciRepoState.set(repoFull, { blind: signal.blind });
+    }
+    // Any other check-runs status leaves the repo's membership unchanged.
+
+    if (checkStatus !== 200 && checkStatus !== 403 && checkStatus !== 404) {
+      warnRateLimited(unknownLoggedAt, `${repoFull}|check_runs`, 'ci_signal_unknown', {
+        repo: repoFull,
+        source: 'check_runs',
+        status: checkStatus,
+      });
+    }
+    if (signal.degraded) {
+      warnRateLimited(degradedLoggedAt, repoFull, 'ci_signal_degraded', {
+        repo: repoFull,
+        check_runs_status: checkStatus,
+        blind: signal.blind,
+      });
+    }
+    for (const source of signal.unknownSources) {
+      const status = source === 'actions_runs' ? probes.actions?.status : probes.combined?.status;
+      warnRateLimited(unknownLoggedAt, `${repoFull}|${source}`, 'ci_signal_unknown', {
+        repo: repoFull,
+        source,
+        status,
+      });
+    }
+  }
+
   async function poll(): Promise<void> {
     // Iterate over all sessions that have open registered PRs
     const allSessions = sessionFiles.listSessions();
     const activeSessions = allSessions.filter((m) => m.status === 'active');
+    // Repos this poll reached through an open registered PR; the others leave the CI health lists.
+    const polledRepos = new Set<string>();
 
     for (const meta of activeSessions) {
       if (meta.prs.length === 0) continue;
@@ -135,8 +229,13 @@ export function createCheckWatchdog(deps: {
           const pullState = await github.getPullState(owner, repo, pr.pr_number);
           if (pullState.state !== 'open') continue;
           if (pullState.headSha === null) continue;
+          polledRepos.add(pr.repo);
 
-          const checkRuns = await github.getCheckRunsForRef(owner, repo, pullState.headSha);
+          const probes = await probeCi(owner, repo, pullState.headSha);
+          const signal = resolveCiSignal(probes.checkRuns, probes.actions, probes.combined);
+          recordCiSignal(pr.repo, probes, signal);
+
+          const checkRuns = signal.runs;
           if (!allTerminal(checkRuns)) continue;
 
           const conclusion = summarizeConclusion(checkRuns);
@@ -171,6 +270,10 @@ export function createCheckWatchdog(deps: {
         }
       }
     }
+
+    for (const repoFull of [...ciRepoState.keys()]) {
+      if (!polledRepos.has(repoFull)) ciRepoState.delete(repoFull);
+    }
   }
 
   const watchdog: CheckWatchdog = {
@@ -191,6 +294,16 @@ export function createCheckWatchdog(deps: {
         clearInterval(timer);
         timer = null;
       }
+    },
+
+    getCiHealth(): CiHealth {
+      const degraded: string[] = [];
+      const blind: string[] = [];
+      for (const [repoFull, state] of ciRepoState) {
+        degraded.push(repoFull);
+        if (state.blind) blind.push(repoFull);
+      }
+      return { degraded_repos: degraded.sort(), blind_repos: blind.sort() };
     },
   };
 

@@ -987,6 +987,7 @@ async function main(): Promise<void> {
         }
       },
       restartRequired: () => restartRequiredState.get(),
+      ciHealth: () => checkWatchdog.getCiHealth(),
     },
   });
 

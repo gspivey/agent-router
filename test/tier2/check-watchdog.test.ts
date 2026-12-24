@@ -13,7 +13,7 @@ import { createSessionFiles, type SessionFiles } from '../../src/session-files.j
 import { initDatabase, type Database } from '../../src/db.js';
 import { createLogger, type Logger } from '../../src/log.js';
 import { spawnACPClient } from '../../src/acp.js';
-import { createGitHubClient, type GitHubClient } from '../../src/github.js';
+import { createGitHubClient, type CiProbeClient, type GitHubClient } from '../../src/github.js';
 import { createCheckWatchdog, type CheckWatchdog } from '../../src/check-watchdog.js';
 import { FakeKiroBackend } from '../harness/fake-kiro.js';
 import { FakeGitHubBackend } from '../harness/fake-github.js';
@@ -30,7 +30,7 @@ let db: Database;
 let log: Logger;
 let kiro: FakeKiroBackend;
 let fakeGitHub: FakeGitHubBackend;
-let github: GitHubClient;
+let github: GitHubClient & CiProbeClient;
 let mgr: SessionManager;
 let watchdog: CheckWatchdog;
 
@@ -170,5 +170,66 @@ describe('check watchdog — GitHub error is best-effort (Req 4.6)', () => {
 
     // Session is still active
     expect(mgr.getActiveSession(handle.sessionId)).not.toBeNull();
+  });
+});
+
+describe('check watchdog — check-runs 403 falls back to Actions and statuses (Req 2.1, 2.5, 2.6)', () => {
+  /** Force check-runs to 403 for this head SHA and answer the fallback endpoints as given. */
+  async function forbidCheckRuns(prNumber: number, actionsStatus: number, combinedStatus: number): Promise<string> {
+    const pr = await github.getPullState('testowner', 'testrepo', prNumber);
+    const sha = pr.headSha;
+    if (sha === null) throw new Error('fixture PR has no head sha');
+    fakeGitHub.setCannedResponse('GET', `/repos/testowner/testrepo/commits/${sha}/check-runs`, {
+      status: 403,
+      body: { message: 'Resource not accessible by integration' },
+    });
+    fakeGitHub.setCannedResponse('GET', '/repos/testowner/testrepo/actions/runs', {
+      status: actionsStatus,
+      body: actionsStatus === 200
+        ? { workflow_runs: [{ id: 7, name: 'ci', status: 'completed', conclusion: 'success' }] }
+        : { message: 'Server Error' },
+    });
+    fakeGitHub.setCannedResponse('GET', `/repos/testowner/testrepo/commits/${sha}/status`, {
+      status: combinedStatus,
+      body: combinedStatus === 200
+        ? { statuses: [{ context: 'lint', state: 'success' }] }
+        : { message: 'Server Error' },
+    });
+    return sha;
+  }
+
+  function routerPrompts(sessionId: string): string[] {
+    const prompts = fs.readFileSync(path.join(rootDir, 'sessions', sessionId, 'prompts.log'), 'utf-8');
+    return prompts.trim().split('\n').map((l) => JSON.parse(l))
+      .filter((l: { source: string }) => l.source === 'router')
+      .map((l: { prompt: string }) => l.prompt);
+  }
+
+  it('wakes the session when Actions and statuses both answer', async () => {
+    const handle = await mgr.createSession('Fix CI', REPO);
+    const prNumber = await fakeGitHub.createInitialPR(REPO, 'feat-fallback-green', 'fallback', 'body');
+    await mgr.registerPR(handle.sessionId, REPO, prNumber);
+    await forbidCheckRuns(prNumber, 200, 200);
+
+    await watchdog.poll();
+    await sleep(100);
+
+    const nudges = routerPrompts(handle.sessionId);
+    expect(nudges).toHaveLength(1);
+    expect(nudges[0]).toContain('CI checks are green');
+    expect(watchdog.getCiHealth()).toEqual({ degraded_repos: [REPO], blind_repos: [] });
+  });
+
+  it('wakes no session and lists the repo as blind when one fallback fails', async () => {
+    const handle = await mgr.createSession('Fix CI', REPO);
+    const prNumber = await fakeGitHub.createInitialPR(REPO, 'feat-fallback-blind', 'fallback', 'body');
+    await mgr.registerPR(handle.sessionId, REPO, prNumber);
+    await forbidCheckRuns(prNumber, 500, 200);
+
+    await watchdog.poll();
+    await sleep(100);
+
+    expect(routerPrompts(handle.sessionId)).toHaveLength(0);
+    expect(watchdog.getCiHealth()).toEqual({ degraded_repos: [REPO], blind_repos: [REPO] });
   });
 });
