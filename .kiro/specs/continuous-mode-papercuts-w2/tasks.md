@@ -139,7 +139,7 @@ Rules for every task:
     - Depends on: 9.1
     - _Requirements: 4.4, 4.5, 4.6, 4.9_
 - [ ] 12. Hold derivation and release writer (pull request 12)
-  - [ ] 12.1 Derive holds from session files (C13)
+  - [x] 12.1 Derive holds from session files (C13)
     - Create `src/holds.ts` exporting `Holds`, `deriveHolds(sessions, repo)` and `isRepeatBlocked(sessions, repo, item)` as in design C13. Both are pure and read no files.
     - **Property 5: Hold derivation** - For any list of sessions and any repo, `deriveHolds` holds an item exactly when the newest session of that repo naming the item has `status` `blocked`, that item in `blocked.item` and no `released_at`; a session with `released_at` set never holds an item, and a session of another repo never holds one.
     - **Validates: Requirements 5.1, 5.2**
@@ -148,7 +148,7 @@ Rules for every task:
     - New names: `Holds`, `deriveHolds`, `isRepeatBlocked`
     - Depends on: 9.1
     - _Requirements: 5.1, 5.2, 5.6_
-  - [ ] 12.2 Add `writeBlockedReleasedAt` and `releaseHolds` (C13)
+  - [x] 12.2 Add `writeBlockedReleasedAt` and `releaseHolds` (C13)
     - Add `writeBlockedReleasedAt(sessionId: string, releasedAt: number): void` through the new exported narrow interface `BlockedReleaseWriter` (not as a member of `SessionFiles`, so no existing `SessionFiles` test double changes; `createSessionFiles` returns `SessionFiles & BlockedReleaseWriter`) implemented in `src/session-files.ts`, modelled on `writeWorktreeReapedAt`: read `meta.json`, throw `Session <id> has no blocked object` when `blocked` is absent, set `blocked.released_at`, write atomically, whatever the session status. Add `releaseHolds(files, repo, item, nowSec)` to `src/holds.ts` as in design C13. `releaseHolds` takes `Pick<SessionFiles, 'listSessions'> & BlockedReleaseWriter`.
     - Tests: `test/tier1/holds.test.ts`: `testReleaseHoldsSingleItem`, `testReleaseHoldsAllIncludingRunWide`, `testReleaseHoldsItemLeavesRunWideHold`. `test/tier1/session-files.test.ts`: `testWriteBlockedReleasedAtOnTerminalSession`, `testWriteBlockedReleasedAtWithoutBlockedThrows`.
     - New names: `writeBlockedReleasedAt`, `BlockedReleaseWriter`, `releaseHolds`

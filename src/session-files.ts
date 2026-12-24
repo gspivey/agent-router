@@ -126,6 +126,11 @@ export interface SessionFiles {
   writeWorktreeReapedAt(sessionId: string, timestamp: number): void;
 }
 
+/** Narrow writer for `blocked.released_at`, kept off SessionFiles so existing test doubles stay unchanged. */
+export interface BlockedReleaseWriter {
+  writeBlockedReleasedAt(sessionId: string, releasedAt: number): void;
+}
+
 const VALID_STATUSES = new Set(['active', 'completed', 'abandoned', 'failed', BLOCKED_STATUS]);
 const TERMINAL_STATUSES = new Set(['completed', 'abandoned', 'failed', BLOCKED_STATUS]);
 
@@ -270,7 +275,7 @@ function sessionPaths(rootDir: string, sessionId: string): SessionPaths {
   };
 }
 
-export function createSessionFiles(rootDir: string, log?: Logger): SessionFiles {
+export function createSessionFiles(rootDir: string, log?: Logger): SessionFiles & BlockedReleaseWriter {
   // Ensure root directory structure exists
   const sessionsDir = path.join(rootDir, 'sessions');
   const daemonLogPath = path.join(rootDir, 'daemon.log');
@@ -442,6 +447,26 @@ export function createSessionFiles(rootDir: string, log?: Logger): SessionFiles 
 
       const meta = JSON.parse(raw) as Record<string, unknown>;
       meta['worktree_reaped_at'] = timestamp;
+
+      atomicWriteFileSync(paths.meta, JSON.stringify(meta, null, 2) + '\n');
+    },
+
+    writeBlockedReleasedAt(sessionId: string, releasedAt: number): void {
+      const paths = sessionPaths(rootDir, sessionId);
+
+      let raw: string;
+      try {
+        raw = fs.readFileSync(paths.meta, 'utf-8');
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`Failed to read meta.json for session ${sessionId}: ${msg}`);
+      }
+
+      const meta = JSON.parse(raw) as SessionMeta;
+      if (!meta.blocked) {
+        throw new Error(`Session ${sessionId} has no blocked object`);
+      }
+      meta.blocked.released_at = releasedAt;
 
       atomicWriteFileSync(paths.meta, JSON.stringify(meta, null, 2) + '\n');
     },
