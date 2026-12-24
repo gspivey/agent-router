@@ -131,7 +131,7 @@ describe('daemon shutdown aborts a session that is still starting (Tier 2, task 
         runner?.notifySessionEnded(sessionId, repo, reason);
       },
     });
-    const config = { repos: [{ owner: OWNER, name: REPO_NAME, continuous: true, baseBranch: 'development' }] } as unknown as AgentRouterConfig;
+    const config = { minFreeDiskGb: 0, repos: [{ owner: OWNER, name: REPO_NAME, continuous: true, baseBranch: 'development' }] } as unknown as AgentRouterConfig;
     runner = createContinuousRunner({
       getConfig: () => config,
       sessionFiles: sf,

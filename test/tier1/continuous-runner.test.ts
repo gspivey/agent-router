@@ -85,6 +85,7 @@ function makeSessionMgr(): SessionManager & {
 
 function makeConfig(overrides: Partial<AgentRouterConfig['repos'][0]> = {}): AgentRouterConfig {
   return {
+    minFreeDiskGb: 0,
     repos: [{
       owner: 'myorg',
       name: 'myrepo',

@@ -125,6 +125,7 @@ function buildHarness(github: GitHubClient): Harness {
   mgrRef = mgr;
 
   const config = {
+    minFreeDiskGb: 0,
     repos: [{ owner: OWNER, name: REPO_NAME, continuous: true, baseBranch: 'development' }],
   } as unknown as AgentRouterConfig;
 

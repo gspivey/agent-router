@@ -55,7 +55,7 @@ function makeSessionMgr(): SessionManager & { createSessionCalls: Array<{ repo: 
 function makeConfig(opts: { pacingFilePath?: string; adapterType?: 'opencode' } = {}): AgentRouterConfig {
   const repo: Record<string, unknown> = { owner: 'myorg', name: 'myrepo', continuous: true, baseBranch: 'development' };
   if (opts.adapterType !== undefined) repo['adapter'] = { type: opts.adapterType };
-  const config: Record<string, unknown> = { repos: [repo] };
+  const config: Record<string, unknown> = { minFreeDiskGb: 0, repos: [repo] };
   if (opts.pacingFilePath !== undefined) {
     config['pacing'] = { pacingFilePath: opts.pacingFilePath, pauseAt5h: 0.9, pauseAt7d: 0.9 };
   }

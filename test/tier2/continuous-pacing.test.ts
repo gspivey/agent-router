@@ -102,6 +102,7 @@ function buildRunner(): { runner: ContinuousRunner } {
   });
 
   const config = {
+    minFreeDiskGb: 0,
     repos: [{ owner: OWNER, name: REPO_NAME, continuous: true, baseBranch: 'development' }],
     pacing: { pacingFilePath: pacingPath, pauseAt5h: 0.9, pauseAt7d: 0.9 },
   } as unknown as AgentRouterConfig;

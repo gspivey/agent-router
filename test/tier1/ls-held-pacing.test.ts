@@ -50,6 +50,7 @@ function makeSessionMgr(): SessionManager {
 
 function makeConfig(pacingFilePath?: string): AgentRouterConfig {
   const config: Record<string, unknown> = {
+    minFreeDiskGb: 0,
     repos: [{ owner: 'myorg', name: 'myrepo', continuous: true, baseBranch: 'development' }],
   };
   if (pacingFilePath !== undefined) {

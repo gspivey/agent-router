@@ -129,3 +129,57 @@ export async function sendRunStoppedNotification(deps: {
     log.warn('Run-stopped notification error', { repo: deps.repo, url: config.url, error: msg });
   }
 }
+
+/** Payload for a continuous run whose spawn is held by the disk check (continuous-mode-papercuts-w3 2.1). */
+export interface RunHeldPayload {
+  event: 'continuous_run_held';
+  repo: string;
+  hold_reason: 'disk_low';
+  available_gb: number | null;
+  threshold_gb: number;
+  error?: string;
+  held_at: number;
+}
+
+/**
+ * Sends a notification when a continuous run is held on a low or unreadable disk. Not filtered by
+ * `events`. Best-effort, same failure handling as sendRunStoppedNotification.
+ */
+export async function sendRunHeldNotification(deps: {
+  config: NotifyOnSessionEndConfig;
+  repo: string;
+  availableGb: number | null;
+  thresholdGb: number;
+  error?: string;
+  log: Logger;
+  now?: () => number;
+  fetch?: typeof globalThis.fetch;
+}): Promise<void> {
+  const { config, log } = deps;
+  const fetchFn = deps.fetch ?? globalThis.fetch;
+  const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
+  const payload: RunHeldPayload = {
+    event: 'continuous_run_held',
+    repo: deps.repo,
+    hold_reason: 'disk_low',
+    available_gb: deps.availableGb,
+    threshold_gb: deps.thresholdGb,
+    ...(deps.error !== undefined ? { error: deps.error } : {}),
+    held_at: now(),
+  };
+
+  try {
+    const response = await fetchFn(config.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) {
+      log.warn('Run-held notification failed', { repo: deps.repo, url: config.url, status: response.status });
+    }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    log.warn('Run-held notification error', { repo: deps.repo, url: config.url, error: msg });
+  }
+}
