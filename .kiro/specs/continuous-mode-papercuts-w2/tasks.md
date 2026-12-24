@@ -109,8 +109,8 @@ Rules for every task:
     - Depends on: 7.1
     - New names: `combined_status`
     - _Requirements: 3.1, 3.2, 3.3, 3.4_
-- [ ] 8. ROADMAP item parser (pull request 8)
-  - [ ] 8.1 Read item ids in `parseRoadmap` and add `pickFirstOpenItem` (C9)
+- [x] 8. ROADMAP item parser (pull request 8)
+  - [x] 8.1 Read item ids in `parseRoadmap` and add `pickFirstOpenItem` (C9)
     - In `src/roadmap.ts` add `item?: string` to `RoadmapTask`; make `parseRoadmap` track the current item with `/^###\s+(\d+[a-z]?)\.(\s|$)/` (a matching line sets it, any other `###` heading, that is a line matching `/^###\s/` such as `### Notes`, clears it, and no other line changes it; a `####` or deeper heading does not match `/^###\s/`, so it leaves the item in force) and set `item` on each checkbox task to the current item, which leaves it unset before the first `###` heading and under a non-item `###` heading. Add `pickFirstOpenItem(tasks, held?)` returning the first unchecked task that has an `item` not in `held`. Add `unnamedOpenTasks(tasks)` returning the unchecked tasks that have no `item`. Keep `findNextTask` and the `parseRoadmap` return type unchanged.
     - **Property 4: ROADMAP item extraction** - For any ROADMAP content built from `### <id>.` headings with `<id>` matching `[0-9]+[a-z]?`, other `###` heading lines (which clear the current item), `####` heading lines (which do not) and checkbox lines, every checkbox task's `item` equals the id of the nearest preceding `###` heading when that heading is an item heading, and tasks before the first `###` heading or under a non-item `###` heading have no `item`.
     - **Validates: Requirements 4.1, 4.2**
