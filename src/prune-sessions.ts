@@ -4,7 +4,7 @@
  * Exported functions are stateless and unit-testable without filesystem access.
  */
 
-import type { SessionMeta } from './session-files.js';
+import { BLOCKED_STATUS, type SessionMeta } from './session-files.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -53,6 +53,23 @@ export interface PruneSelection {
 // ---------------------------------------------------------------------------
 // Core pure function
 // ---------------------------------------------------------------------------
+
+/**
+ * The warning line `prune-sessions` writes to stderr after it deletes a blocked session
+ * whose hold was never released: deleting the directory drops the hold with no trace.
+ * `item` is `blocked.item`, or `null` for a run-wide hold. Returns `null` unless `meta`
+ * has status `blocked` and no `blocked.released_at`. The caller passes the meta it read
+ * before the deletion.
+ */
+export function blockedHoldPrunedWarning(
+  sessionId: string,
+  meta: SessionMeta | undefined,
+): string | null {
+  if (meta === undefined || meta.status !== BLOCKED_STATUS) return null;
+  if (meta.blocked?.released_at !== undefined) return null;
+  const item = meta.blocked?.item ?? 'null';
+  return `Warning: blocked_hold_pruned sessionId=${sessionId} item=${item}`;
+}
 
 /**
  * Determine which session directories should be pruned.

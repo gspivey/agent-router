@@ -199,6 +199,52 @@ describe('session reaper integration', () => {
     expect(sf.sessionExists('old-session')).toBe(false);
   });
 
+  it('logs blocked_hold_pruned when the sweep drops an unreleased blocked hold (papercuts W2 task 17.1)', async () => {
+    const config: ReaperConfig = {
+      enabled: true,
+      gracePeriodMinutes: 0,
+      retentionDays: 1,
+      agentRunsDir,
+      sweepIntervalMinutes: 9999,
+    };
+
+    sf.createSession('held-session', 'held prompt');
+    sf.updateMeta('held-session', {
+      status: 'blocked',
+      completed_at: 100,
+      termination_reason: 'blocked',
+      terminal_at: 100,
+      worktree_reaped_at: 200,
+      blocked: { item: '151a' },
+    });
+
+    const warns: Array<{ msg: string; fields: Record<string, unknown> | undefined }> = [];
+    const recording: Logger = {
+      debug: () => {},
+      info: () => {},
+      warn: (msg, fields) => {
+        warns.push({ msg, fields });
+      },
+      error: () => {},
+      child: () => recording,
+    };
+
+    mgr = createMgr();
+    reaper = createReaper({
+      config,
+      sessionFiles: sf,
+      isActive: () => false,
+      log: recording,
+      now: () => (100 + 2 * 86400) * 1000,
+    });
+    reaper.start();
+
+    expect(sf.sessionExists('held-session')).toBe(false);
+    expect(warns.filter((w) => w.msg === 'blocked_hold_pruned')).toEqual([
+      { msg: 'blocked_hold_pruned', fields: { sessionId: 'held-session', item: '151a' } },
+    ]);
+  });
+
   it('handles missing worktree on disk gracefully (task 7.4)', async () => {
     const config: ReaperConfig = {
       enabled: true,
