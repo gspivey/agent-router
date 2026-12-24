@@ -136,6 +136,7 @@ function buildHarness(github: GitHubClient): TestHarness {
 
   const runner = createContinuousRunner({
     getConfig: () => config,
+    sessionFiles: sf,
     sessionMgr: mgr,
     github,
     log,
@@ -466,6 +467,7 @@ describe('T2-CONT-6: non-continuous repo unaffected', () => {
 
     const runnerNC = createContinuousRunner({
       getConfig: () => configNC,
+      sessionFiles: sf,
       sessionMgr: mgrNC,
       github,
       log,
@@ -580,3 +582,62 @@ describe('T2-CONT-7: ls includes continuous run state', () => {
     }
   }, 30_000);
 });
+
+// ---------------------------------------------------------------------------
+// Held items (papercuts W2 task 14.1): a blocked item on disk is skipped on the next pick
+// ---------------------------------------------------------------------------
+
+/** Seeds a session on disk that ended `blocked` for `item` (or run-wide when `item` is undefined). */
+function seedBlockedSession(sessionId: string, item: string | undefined): void {
+  sf.createSession(sessionId, 'earlier blocked session');
+  sf.updateMeta(sessionId, {
+    repo: REPO,
+    status: 'blocked',
+    termination_reason: 'blocked',
+    completed_at: Math.floor(Date.now() / 1000),
+    blocked: item === undefined ? {} : { item },
+    ...(item !== undefined ? { item } : {}),
+  });
+}
+
+describe('held items on the continuous path', () => {
+  it('starts the next open item with the held one listed in the prompt', async () => {
+    seedBlockedSession('held-1', '1');
+    const github = makeFakeGitHub(['### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n']);
+    const { mgr, runner } = buildHarness(github);
+
+    try {
+      await runner.startRun({ ...CRON_ENTRY, promptFile }, REPO_CONFIG, 'cron');
+
+      const sessionId = runner.getRunState(REPO)?.current_session_id;
+      expect(sessionId).toBeTruthy();
+      const meta = sf.readMeta(sessionId!);
+      expect(meta.item).toBe('2');
+      expect(meta.original_prompt).toContain('Held items (skip these): 1.');
+    } finally {
+      runner.beginShutdown();
+      await mgr.shutdown();
+      await db.shutdown();
+    }
+  }, 30_000);
+
+  it('stops with all_held and creates no session when every open item is held', async () => {
+    seedBlockedSession('held-1', '1');
+    const github = makeFakeGitHub(['### 1.\n- [ ] Task A\n']);
+    const { mgr, runner } = buildHarness(github);
+
+    try {
+      await runner.startRun({ ...CRON_ENTRY, promptFile }, REPO_CONFIG, 'cron');
+
+      const state = runner.getRunState(REPO);
+      expect(state?.status).toBe('stopped');
+      expect(state?.stop_reason).toBe('all_held');
+      expect(sf.listSessions().filter((m) => m.repo === REPO && m.status === 'active')).toHaveLength(0);
+    } finally {
+      runner.beginShutdown();
+      await mgr.shutdown();
+      await db.shutdown();
+    }
+  }, 30_000);
+});
+

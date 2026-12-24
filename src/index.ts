@@ -885,6 +885,7 @@ async function main(): Promise<void> {
     // Read at call time so hot-reloaded repo config (P2.67b) reaches the runner.
     getConfig: () => configHolder.current,
     sessionMgr,
+    sessionFiles,
     github,
     log,
     // Read at call time so hot-reloaded notifyOnSessionEnd applies. Not filtered by shouldNotify.

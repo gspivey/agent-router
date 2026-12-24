@@ -108,6 +108,7 @@ function buildRunner(): { runner: ContinuousRunner } {
 
   runner = createContinuousRunner({
     getConfig: () => config,
+    sessionFiles: sf,
     sessionMgr: mgr,
     github: staticRoadmapGitHub('### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n'),
     log,

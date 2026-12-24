@@ -129,6 +129,7 @@ describe('P2.67b: start-continuous over the CLI socket', () => {
 
     runner = createContinuousRunner({
       getConfig: () => config,
+      sessionFiles: sf,
       sessionMgr: mgr,
       github,
       log,

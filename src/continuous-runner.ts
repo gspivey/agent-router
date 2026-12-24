@@ -21,6 +21,8 @@ import { parseRoadmap, pickFirstOpenItem, unnamedOpenTasks } from './roadmap.js'
 import type { RoadmapTask } from './roadmap.js';
 import { composeCronPrompt } from './prompt.js';
 import { isPacingBlocked, loadPacingState } from './pacing-gate.js';
+import { deriveHolds } from './holds.js';
+import type { SessionFiles } from './session-files.js';
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -32,7 +34,9 @@ export type ContinuousRunStopReason =
   | 'item_failed'
   | 'no_progress'
   | 'roadmap_fetch_failed'
-  | 'repeated_failure';
+  | 'repeated_failure'
+  | 'all_held'
+  | 'run_held';
 
 /** What started a run: a scheduled cron fire, or a manual `start-continuous` kick. */
 export type RunOrigin = 'cron' | 'cli';
@@ -151,6 +155,8 @@ export interface ContinuousRunnerDeps {
   /** Read at call time so hot-reloaded repo config (ROADMAP path, base branch) applies. */
   getConfig: () => AgentRouterConfig;
   sessionMgr: SessionManager;
+  /** Read for the hold derivation (`deriveHolds`) before each pick (papercuts W2, design C14). */
+  sessionFiles: Pick<SessionFiles, 'listSessions' | 'readMeta'>;
   github: GitHubClient;
   log: Logger;
   /** Called when a run stops with `repeated_failure`. Later stop-notification items reuse it. */
@@ -160,7 +166,7 @@ export interface ContinuousRunnerDeps {
 }
 
 export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRunner {
-  const { getConfig, sessionMgr, github, log } = deps;
+  const { getConfig, sessionMgr, sessionFiles, github, log } = deps;
   const notify = deps.notify;
   const retryBackoffMs = deps.retryBackoffMs ?? RETRY_BACKOFF_MINUTES.map((m) => m * 60_000);
 
@@ -184,6 +190,14 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
     }
   }
 
+  /**
+   * Why a pick returned nothing: `all_held` when an open item exists but every one is held,
+   * otherwise `queue_empty`. Only called when `pickFirstOpenItem` returned `null`.
+   */
+  function _unpickedStopReason(tasks: readonly RoadmapTask[]): ContinuousRunStopReason {
+    return tasks.some((t) => !t.checked && t.item !== undefined) ? 'all_held' : 'queue_empty';
+  }
+
   function _stopRun(repo: string, stopReason: ContinuousRunStopReason): void {
     const state = runs.get(repo);
     if (state === undefined) return;
@@ -195,7 +209,9 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       stopReason === 'item_failed' ||
       stopReason === 'no_progress' ||
       stopReason === 'roadmap_fetch_failed' ||
-      stopReason === 'repeated_failure'
+      stopReason === 'repeated_failure' ||
+      stopReason === 'all_held' ||
+      stopReason === 'run_held'
         ? log.warn.bind(log)
         : log.info.bind(log);
 
@@ -321,11 +337,17 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       }
 
       _logUnnamedTasks(repo, tasks);
-      const nextTask = pickFirstOpenItem(tasks);
+      const holds = deriveHolds(sessionFiles.listSessions(), repo);
+      if (holds.runHeld) {
+        _stopRun(repo, 'run_held');
+        return;
+      }
+      const nextTask = pickFirstOpenItem(tasks, holds.items);
+      const held = [...holds.items].sort();
 
       if (nextTask === null) {
-        // Queue is empty
-        _stopRun(repo, 'queue_empty');
+        // Every open item is held, or the queue is empty
+        _stopRun(repo, _unpickedStopReason(tasks));
         return;
       }
 
@@ -369,7 +391,7 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       const spawnTrigger: RunTrigger = opts.retry === true ? 'retry' : state.trigger;
       try {
         const handle = await sessionMgr.createSession(
-          composeCronPrompt(promptContent, repo, { id: nextTask.item, held: [] }),
+          composeCronPrompt(promptContent, repo, { id: nextTask.item, held }),
           repo,
           undefined,
           nextTask.item,
@@ -449,7 +471,9 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       const tasks = parseRoadmap(roadmapContent);
       const initialUncheckedCount = tasks.filter((t) => !t.checked).length;
       _logUnnamedTasks(repo, tasks);
-      const nextTask = pickFirstOpenItem(tasks);
+      const holds = deriveHolds(sessionFiles.listSessions(), repo);
+      const nextTask = holds.runHeld ? null : pickFirstOpenItem(tasks, holds.items);
+      const held = [...holds.items].sort();
 
       const state: ContinuousRunState = {
         repo,
@@ -467,9 +491,13 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       };
       runs.set(repo, state);
 
+      if (holds.runHeld) {
+        _stopRun(repo, 'run_held');
+        return;
+      }
       if (nextTask === null) {
-        // Every open item is absent or checked: record the run stopped, spawn nothing.
-        _stopRun(repo, 'queue_empty');
+        // Every open item is held, absent or checked: record the run stopped, spawn nothing.
+        _stopRun(repo, _unpickedStopReason(tasks));
         return;
       }
 
@@ -482,7 +510,7 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       // Spawn the first session
       try {
         const handle = await sessionMgr.createSession(
-          composeCronPrompt(promptContent, repo, { id: nextTask.item, held: [] }),
+          composeCronPrompt(promptContent, repo, { id: nextTask.item, held }),
           repo,
           undefined,
           nextTask.item,
