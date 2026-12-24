@@ -4,7 +4,8 @@ import * as path from 'node:path';
 import type { Logger } from './log.js';
 import type { SessionManager } from './session-mgr.js';
 import { OpenPRsError } from './session-mgr.js';
-import type { SessionFiles } from './session-files.js';
+import type { BlockedReleaseWriter, SessionFiles } from './session-files.js';
+import { releaseHolds } from './holds.js';
 import type { Database } from './db.js';
 import type { ScheduledTask } from 'node-cron';
 import type { TokenStore } from './token-store.js';
@@ -36,7 +37,8 @@ export interface CliRequest {
     | 'register_worktree'
     | 'report_outcome'
     | 'stop_continuous'
-    | 'start_continuous';
+    | 'start_continuous'
+    | 'unhold';
   [key: string]: unknown;
 }
 
@@ -83,10 +85,13 @@ export function createCliServer(deps: {
   continuousRunner?: import('./continuous-runner.js').ContinuousRunner;
   /** Current config (hot-reloaded); `start_continuous` looks up the repo's cron entry here. */
   getConfig?: () => AgentRouterConfig;
+  /** Sets `blocked.released_at` for `unhold`; the daemon passes its session files. */
+  blockedReleaseWriter?: BlockedReleaseWriter;
 }): CliServer {
   const { socketPath, sessionMgr, sessionFiles, log, db, cronTasks, cronEntries, tokenStore, agentRunsDir, attemptOutcomeSink } = deps;
   const continuousRunner = deps.continuousRunner;
   const getConfig = deps.getConfig;
+  const blockedReleaseWriter = deps.blockedReleaseWriter;
 
   let server: net.Server | null = null;
   const activeConnections = new Set<net.Socket>();
@@ -141,6 +146,38 @@ export function createCliServer(deps: {
       }
       await continuousRunner.startRun(cronEntry, repoConfig, 'cli');
       return { ok: true };
+    },
+
+    async unhold(req: CliRequest): Promise<Record<string, unknown>> {
+      const repo = req['repo'];
+      if (typeof repo !== 'string' || repo.length === 0) {
+        throw new Error('Missing or empty "repo" parameter');
+      }
+      const item = req['item'];
+      if (item !== undefined && (typeof item !== 'string' || item.length === 0)) {
+        throw new Error('"item" must be a non-empty string when given');
+      }
+      if (!blockedReleaseWriter) {
+        throw new Error('unhold is not available');
+      }
+      if (!getConfig) {
+        throw new Error('unhold is not configured');
+      }
+      const config = getConfig();
+      if (!config.repos.some((r) => `${r.owner}/${r.name}` === repo)) {
+        throw new Error(`Repo "${repo}" is not configured`);
+      }
+      // Releases only touch session files. The continuous runner is not consulted, so a stopped run stays stopped.
+      const released = releaseHolds(
+        {
+          listSessions: () => sessionFiles.listSessions(),
+          writeBlockedReleasedAt: (id, t) => blockedReleaseWriter.writeBlockedReleasedAt(id, t),
+        },
+        repo,
+        item,
+        Math.floor(Date.now() / 1000),
+      );
+      return { ok: true, released };
     },
 
     async new_session(req: CliRequest): Promise<Record<string, unknown>> {
