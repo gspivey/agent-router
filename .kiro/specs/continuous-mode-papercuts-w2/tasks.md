@@ -155,7 +155,7 @@ Rules for every task:
     - Depends on: 12.1
     - _Requirements: 5.10, 5.11_
 - [ ] 13. `unhold` operation and command (pull request 13)
-  - [ ] 13.1 Add the `unhold` operation and command (C15)
+  - [x] 13.1 Add the `unhold` operation and command (C15)
     - Add `'unhold'` to the `CliRequest` op union and an `unhold` handler to the op table in `src/cli-server.ts` as in design C15 (it uses `getConfig`, `sessionFiles`, the new optional `blockedReleaseWriter` dep of `createCliServer` that `src/index.ts` passes, and `releaseHolds`, never the continuous runner). Create `src/unhold-cli.ts` with the pure `parseUnholdArgs` and `formatUnholdOutput` of design C15; `parseUnholdArgs` also checks `--item` against `ITEM_ID_PATTERN` (imported from `src/session-files.ts`) and returns the error text of Requirement 5.16. In `bin/agent-router.ts` add `cmdUnhold(args)`, which calls them, the `unhold` case in the subcommand switch and a help line `unhold --repo <owner/repo> [--item <id>]   Release a held item (all holds without --item)`.
     - Tests: `test/tier1/cli-unhold.test.ts`: `testUnholdReleasesNamedItem`, `testUnholdWithoutItemReleasesAll`, `testUnholdUnknownRepoErrors`, `testUnholdLeavesStoppedRunStopped` (set up like `test/tier1/cli-start-continuous.test.ts`). `test/tier1/unhold-cli.test.ts`: `testParseUnholdArgsRejectsBadRepo` (error text `Error: --repo must be in "owner/name" format, got "<repo>"`, no request built), `testParseUnholdArgsRejectsBadItem` (`--item 151A`), `testParseUnholdArgsAcceptsItem`, `testFormatUnholdOutput` (`Released 2 hold(s) for my-org/my-repo.`).
     - Creates: `src/unhold-cli.ts`, `test/tier1/cli-unhold.test.ts`, `test/tier1/unhold-cli.test.ts`

@@ -416,7 +416,10 @@ agent-router tail <session_id> --raw     # Raw NDJSON stream
 agent-router tail <session_id> --prompts # Follow prompts log
 agent-router stop-continuous --repo <owner/repo>  # Stop a continuous run after current item
 agent-router start-continuous --repo <owner/repo> # Start a stopped continuous run now (trigger: cli)
+agent-router unhold --repo <owner/repo> [--item <id>]  # Release a held item (all holds without --item)
 ```
+
+`unhold` only releases holds; it does not restart a stopped run. Run `start-continuous` afterwards, or wait for the next cron fire.
 
 `agent-router ls` truncates session IDs to their first 8 characters for column width. Other commands accept the truncated form as a prefix when there's no ambiguity. When a continuous run is active for a repo, `ls` shows a `Continuous runs:` section above the session table with status, items completed, and the active session ID. A run held by the `pacing` gate (its usage file is nearly used) shows `held_pacing` in the stop-reason column until a re-check releases it. Sessions belonging to a continuous run show a `[CONT]` badge in the ID column.
 
