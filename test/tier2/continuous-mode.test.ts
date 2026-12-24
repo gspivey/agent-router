@@ -126,6 +126,7 @@ function buildHarness(github: GitHubClient): TestHarness {
   });
 
   const config: AgentRouterConfig = {
+    minFreeDiskGb: 0,
     repos: [{
       owner: OWNER,
       name: REPO_NAME,
@@ -458,6 +459,7 @@ describe('T2-CONT-6: non-continuous repo unaffected', () => {
     });
 
     const configNC: AgentRouterConfig = {
+      minFreeDiskGb: 0,
       repos: [{
         owner: NON_CONT_OWNER,
         name: NON_CONT_NAME,

@@ -70,7 +70,7 @@ function makeSessionMgr(): SessionManager & { createSessionCalls: Array<{ repo: 
 
 function makeConfig(): AgentRouterConfig {
   const repo = { owner: 'myorg', name: 'myrepo', continuous: true, baseBranch: 'development' };
-  return { repos: [repo] } as unknown as AgentRouterConfig;
+  return { minFreeDiskGb: 0, repos: [repo] } as unknown as AgentRouterConfig;
 }
 
 async function startedRunner(): Promise<{ mgr: ReturnType<typeof makeSessionMgr>; runner: ContinuousRunner }> {

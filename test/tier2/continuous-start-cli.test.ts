@@ -123,6 +123,7 @@ describe('P2.67b: start-continuous over the CLI socket', () => {
     });
 
     const config = {
+      minFreeDiskGb: 0,
       repos: [{ owner: OWNER, name: REPO_NAME, continuous: true, baseBranch: 'development' }],
       cron: [{ name: 'nightly', schedule: '0 2 * * *', repo: REPO, promptFile: path.join(rootDir, 'prompt.md') }],
     } as unknown as AgentRouterConfig;

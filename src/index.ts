@@ -46,7 +46,7 @@ import { createPendingWakeSweeper } from './pending-wake-sweeper.js';
 import type { PendingWakeSweeper } from './pending-wake-sweeper.js';
 import { createCheckWatchdog } from './check-watchdog.js';
 import type { CheckWatchdog } from './check-watchdog.js';
-import { shouldNotify, sendSessionEndNotification, sendRunStoppedNotification } from './notify.js';
+import { shouldNotify, sendSessionEndNotification, sendRunStoppedNotification, sendRunHeldNotification } from './notify.js';
 import { startTokenExpiryChecker, computeDaysRemaining, daysToSeverity } from './token-expiry.js';
 import { createWorktreeManager, canonicalClonePath } from './worktree-manager.js';
 import { checkTokenFilePermissions, checkIptablesRules, checkAgentWorkerUser } from './isolation-startup.js';
@@ -908,6 +908,19 @@ async function main(): Promise<void> {
       const notifyConfig = configHolder.current.notifyOnSessionEnd;
       if (notifyConfig === undefined) return;
       void sendRunStoppedNotification({ config: notifyConfig, repo, stopReason, lastSessionId, log });
+    },
+    // Read at call time: a disk hold notifies once through the same relay as a stop (papercuts W3 2.1).
+    notifyHold: (repo, hold) => {
+      const notifyConfig = configHolder.current.notifyOnSessionEnd;
+      if (notifyConfig === undefined) return;
+      void sendRunHeldNotification({
+        config: notifyConfig,
+        repo,
+        availableGb: hold.availableGb,
+        thresholdGb: hold.thresholdGb,
+        ...(hold.error !== undefined ? { error: hold.error } : {}),
+        log,
+      });
     },
   });
   log.info('Continuous runner initialized');

@@ -24,6 +24,12 @@ import { isPacingBlocked, loadPacingState } from './pacing-gate.js';
 import { deriveHolds, isRepeatBlocked } from './holds.js';
 import { BLOCKED_STATUS } from './session-files.js';
 import type { SessionFiles } from './session-files.js';
+import {
+  checkDiskSpace,
+  DEFAULT_MIN_FREE_DISK_GB,
+  DISK_RECHECK_INTERVAL_S,
+} from './disk-preflight.js';
+import type { DiskCheck, StatfsFn } from './disk-preflight.js';
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -90,7 +96,16 @@ export type ContinuousRunPhase =
   | 'pending'         // setTimeout(0) queued, waiting to fire
   | 'fetching'        // Awaiting GitHub ROADMAP fetch
   | 'spawning'        // Awaiting createSession
-  | 'held_pacing';    // Spawn held by the pacing gate; re-checked every PACING_CHECK_INTERVAL_MINUTES
+  | 'held_pacing'     // Spawn held by the pacing gate; re-checked every PACING_CHECK_INTERVAL_MINUTES
+  | 'disk_low';       // Spawn held by the disk check; re-checked every DISK_RECHECK_INTERVAL_S
+
+/** Why a held spawn waits: the disk check failed (low free space, or the free space cannot be read). */
+export interface DiskHoldNotice {
+  reason: 'disk_low';
+  availableGb: number | null;
+  thresholdGb: number;
+  error?: string;
+}
 
 export interface ContinuousRunState {
   repo: string;
@@ -110,6 +125,8 @@ export interface ContinuousRunState {
   current_session_id: string | null;
   /** Number of unchecked items when current session started, for no-progress detection. */
   unchecked_count_at_spawn: number;
+  /** True from the first disk hold until the next passed check; a hold notifies only when this is false. */
+  disk_low_seen: boolean;
   started_at: number;   // Unix seconds
   stopped_at?: number;  // Unix seconds, set on stop
 }
@@ -124,8 +141,8 @@ export interface ContinuousRunDTO {
   current_session_id: string | null;
   started_at: number;
   stopped_at?: number;
-  /** `held_pacing` only while the run is running and held by the pacing gate. */
-  phase?: 'held_pacing';
+  /** `held_pacing` or `disk_low` only while the run is running and held by that gate. */
+  phase?: 'held_pacing' | 'disk_low';
 }
 
 export interface ContinuousRunner {
@@ -165,11 +182,17 @@ export interface ContinuousRunnerDeps {
   notify?: (repo: string, stopReason: ContinuousRunStopReason, lastSessionId: string) => void;
   /** Retry backoff in milliseconds per slot; defaults to RETRY_BACKOFF_MINUTES. Tests shorten it. */
   retryBackoffMs?: readonly number[];
+  /** Free-space read for the disk gate; defaults to fs.statfsSync. Tests inject. */
+  statfs?: StatfsFn;
+  /** Called once per disk hold (not on re-checks that still find the disk low). */
+  notifyHold?: (repo: string, hold: DiskHoldNotice) => void;
 }
 
 export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRunner {
   const { getConfig, sessionMgr, sessionFiles, github, log } = deps;
   const notify = deps.notify;
+  const notifyHold = deps.notifyHold;
+  const statfs: StatfsFn = deps.statfs ?? ((dir) => fs.statfsSync(dir));
   const retryBackoffMs = deps.retryBackoffMs ?? RETRY_BACKOFF_MINUTES.map((m) => m * 60_000);
 
   const runs = new Map<string, ContinuousRunState>();
@@ -285,6 +308,37 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
     pendingTimers.set(repo, timer);
   }
 
+  /**
+   * Holds a run before its spawn on a low or unreadable disk: no session, phase `disk_low`, one
+   * notification per hold (none on re-checks that still find the disk low), re-check after
+   * DISK_RECHECK_INTERVAL_S through a retry continuation.
+   */
+  function _holdForDisk(repo: string, state: ContinuousRunState, check: Extract<DiskCheck, { ok: false }>): void {
+    state.phase = 'disk_low';
+    const fields = {
+      repo,
+      availableGb: check.availableGb,
+      thresholdGb: check.thresholdGb,
+      ...(check.error !== undefined ? { error: check.error } : {}),
+    };
+    if (state.disk_low_seen) {
+      log.info('Continuous runner: spawn still held, disk low or unreadable', fields);
+    } else {
+      state.disk_low_seen = true;
+      log.warn('Continuous runner: spawn held, disk low or unreadable', fields);
+      notifyHold?.(repo, {
+        reason: 'disk_low',
+        availableGb: check.availableGb,
+        thresholdGb: check.thresholdGb,
+        ...(check.error !== undefined ? { error: check.error } : {}),
+      });
+    }
+    const timer = setTimeout(() => {
+      void _continueRun(repo, { retry: true });
+    }, DISK_RECHECK_INTERVAL_S * 1000);
+    pendingTimers.set(repo, timer);
+  }
+
   async function _continueRun(repo: string, opts: { retry?: boolean; afterBlocked?: boolean } = {}): Promise<void> {
     pendingTimers.delete(repo);
 
@@ -391,6 +445,24 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
         return;
       }
 
+      // Disk gate: no spawn while the agent-runs disk is low or its free space cannot be read.
+      // With minFreeDiskGb 0 the gate passes without reading reaper.agentRunsDir.
+      const minFreeDiskGb = getConfig().minFreeDiskGb ?? DEFAULT_MIN_FREE_DISK_GB;
+      if (minFreeDiskGb > 0) {
+        const check = checkDiskSpace({
+          dir: getConfig().reaper.agentRunsDir,
+          minFreeDiskGb,
+          statfs,
+          log,
+        });
+        if (!check.ok) {
+          _holdForDisk(repo, state, check);
+          return;
+        }
+      }
+      const resumedFromHold = state.disk_low_seen;
+      state.disk_low_seen = false;
+
       // Pacing gate: hold the spawn while the Claude usage windows are nearly used
       if (_pacingBlocked(repo)) {
         _holdForPacing(repo, state);
@@ -433,6 +505,7 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
           item: nextTask.item,
           session_id: handle.sessionId,
           trigger: spawnTrigger,
+          ...(resumedFromHold ? { resumed_from_disk_hold: true } : {}),
         });
       } catch (err: unknown) {
         log.error('Continuous runner: failed to create next session', {
@@ -514,6 +587,7 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
         consecutive_failures: 0,
         current_session_id: null,
         unchecked_count_at_spawn: initialUncheckedCount,
+        disk_low_seen: false,
         started_at: Math.floor(Date.now() / 1000),
       };
       runs.set(repo, state);
@@ -656,8 +730,8 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       state.stopRequested = true;
       log.info('Continuous runner: stop requested', { repo });
 
-      // Phase-aware immediate stop: if pending or held by the pacing gate, clear the timer and stop now
-      if (state.phase === 'pending' || state.phase === 'held_pacing') {
+      // Phase-aware immediate stop: if pending or held by the pacing or disk gate, clear the timer and stop now
+      if (state.phase === 'pending' || state.phase === 'held_pacing' || state.phase === 'disk_low') {
         const timer = pendingTimers.get(repo);
         if (timer !== undefined) {
           clearTimeout(timer);
@@ -691,6 +765,9 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
         // `_stopRun` leaves phase as it was, so a run stopped while held must not report held_pacing
         if (state.status === 'running' && state.phase === 'held_pacing') {
           dto.phase = 'held_pacing';
+        }
+        if (state.status === 'running' && state.phase === 'disk_low') {
+          dto.phase = 'disk_low';
         }
         return dto;
       });
