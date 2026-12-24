@@ -6,6 +6,7 @@ export interface HealthState {
   activeSessionCount: number;
   dbOk: boolean;
   restartRequired?: RestartRequiredCondition | null;
+  ciHealth?: { degraded_repos: string[]; blind_repos: string[] };
 }
 
 export interface HealthResponseBody {
@@ -14,6 +15,8 @@ export interface HealthResponseBody {
   active_sessions: number;
   db_ok: boolean;
   restart_required?: { fields: string[]; since: string };
+  degraded_repos?: string[];
+  blind_repos?: string[];
 }
 
 export interface HealthResponse {
@@ -35,6 +38,10 @@ export function buildHealthResponse(state: HealthState): HealthResponse {
       fields: state.restartRequired.fields,
       since: new Date(state.restartRequired.since).toISOString(),
     };
+  }
+  if (state.ciHealth) {
+    body.degraded_repos = state.ciHealth.degraded_repos;
+    body.blind_repos = state.ciHealth.blind_repos;
   }
   return {
     status: state.dbOk ? 200 : 503,

@@ -19,6 +19,7 @@ export interface HealthDeps {
   activeSessionCount: () => number;
   checkDb: () => boolean;
   restartRequired?: () => RestartRequiredCondition | null;
+  ciHealth?: () => { degraded_repos: string[]; blind_repos: string[] };
 }
 
 /**
@@ -390,6 +391,10 @@ export function createApp(deps: {
       };
       if (restartRequired !== null) {
         state.restartRequired = restartRequired;
+      }
+      const ciHealth = health.ciHealth?.();
+      if (ciHealth !== undefined) {
+        state.ciHealth = ciHealth;
       }
       const result = buildHealthResponse(state);
       return c.json(result.body, result.status as 200);

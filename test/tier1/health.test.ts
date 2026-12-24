@@ -41,3 +41,27 @@ describe('buildHealthResponse', () => {
     expect(result.body.active_sessions).toBe(0);
   });
 });
+
+describe('buildHealthResponse CI repo lists (papercuts W2 task 6.2)', () => {
+  const baseState = {
+    startedAtMs: 1000,
+    nowMs: 61_000,
+    activeSessionCount: 0,
+    dbOk: true,
+  };
+
+  it('testHealthIncludesCiRepoLists', () => {
+    const result = buildHealthResponse({
+      ...baseState,
+      ciHealth: { degraded_repos: ['acme/api'], blind_repos: ['acme/api'] },
+    });
+    expect(result.body.degraded_repos).toEqual(['acme/api']);
+    expect(result.body.blind_repos).toEqual(['acme/api']);
+  });
+
+  it('testHealthOmitsCiRepoListsWhenAbsent', () => {
+    const result = buildHealthResponse(baseState);
+    expect(result.body).not.toHaveProperty('degraded_repos');
+    expect(result.body).not.toHaveProperty('blind_repos');
+  });
+});

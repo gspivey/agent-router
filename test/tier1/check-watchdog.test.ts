@@ -6,9 +6,19 @@ import {
   summarizeConclusion,
   resolveCiSignal,
   shouldLogDegraded,
+  createCheckWatchdog,
   CI_DEGRADED_LOG_INTERVAL_MS,
+  type WatchdogSession,
 } from '../../src/check-watchdog.js';
-import type { CheckRunSummary, ProbeResult, CombinedStatusSummary } from '../../src/github.js';
+import type {
+  CheckRunSummary,
+  ProbeResult,
+  CombinedStatusSummary,
+  GitHubClient,
+  CiProbeClient,
+  PullState,
+} from '../../src/github.js';
+import type { SessionManager } from '../../src/session-mgr.js';
 
 const RUN: CheckRunSummary = { id: 1, name: 'ci', status: 'completed', conclusion: 'success' };
 const ok = (data: CheckRunSummary[]): ProbeResult<CheckRunSummary[]> => ({ status: 200, data });
@@ -224,5 +234,152 @@ describe('summarizeConclusion', () => {
       { id: 1, name: 'test', status: 'completed', conclusion: 'cancelled' },
     ];
     expect(summarizeConclusion(runs)).toBe('failure');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// poll and getCiHealth, with fake GitHub, session and log deps (papercuts W2 tasks 6.1, 6.2)
+// ---------------------------------------------------------------------------
+
+const CI_REPO = 'acme/api';
+const HEAD_SHA = 'abcdef1234567890';
+const SESSION: WatchdogSession = {
+  session_id: 'sess-1',
+  status: 'active',
+  prs: [{ repo: CI_REPO, pr_number: 7, registered_at: 0 }],
+};
+
+interface FakeCi {
+  checkRuns: ProbeResult<CheckRunSummary[]>;
+  actions: ProbeResult<CheckRunSummary[]>;
+  combined: ProbeResult<CombinedStatusSummary>;
+}
+
+/** A watchdog over fake deps. The CI answers and the session list are read at call time, so tests can change them. */
+function harness(ci: FakeCi) {
+  const sessions: { list: WatchdogSession[] } = { list: [SESSION] };
+  const prompts: string[] = [];
+  const warns: Array<{ msg: string; fields: Record<string, unknown> | undefined }> = [];
+  let clock = 0;
+  const github: Pick<GitHubClient, 'getPullState'> & CiProbeClient = {
+    async getPullState(_owner, _repo, prNumber): Promise<PullState> {
+      return { number: prNumber, state: 'open', merged: false, mergeCommitSha: null, headSha: HEAD_SHA };
+    },
+    async probeCheckRuns() {
+      return ci.checkRuns;
+    },
+    async probeActionsRuns() {
+      return ci.actions;
+    },
+    async probeCombinedStatus() {
+      return ci.combined;
+    },
+  };
+  const sessionMgr: Pick<SessionManager, 'injectPrompt'> & { getActiveSession(sessionId: string): unknown } = {
+    getActiveSession: () => ({}),
+    async injectPrompt(_sessionId: string, prompt: string): Promise<void> {
+      prompts.push(prompt);
+    },
+  };
+  const watchdog = createCheckWatchdog({
+    github,
+    sessionMgr,
+    sessionFiles: { listSessions: () => sessions.list },
+    log: {
+      info() {},
+      warn(msg: string, fields?: Record<string, unknown>) {
+        warns.push({ msg, fields });
+      },
+      error() {},
+    },
+    now: () => clock,
+  });
+  return {
+    watchdog,
+    sessions,
+    prompts,
+    warns,
+    setNow(ms: number): void {
+      clock = ms;
+    },
+  };
+}
+
+const actionsGreen = ok([{ id: 9, name: 'wf', status: 'completed', conclusion: 'success' }]);
+const combinedGreen = okCombined(['success']);
+
+describe('check watchdog poll uses the fallback (papercuts W2 task 6.1)', () => {
+  it('testPollWakesSessionOnFallbackResults', async () => {
+    const h = harness({ checkRuns: fail(403), actions: actionsGreen, combined: combinedGreen });
+    await h.watchdog.poll();
+    expect(h.prompts).toHaveLength(1);
+    expect(h.prompts[0]).toContain('CI checks are green');
+  });
+
+  it('testPollDoesNotWakeWhenOneFallbackFails', async () => {
+    const h = harness({ checkRuns: fail(403), actions: fail(500), combined: combinedGreen });
+    await h.watchdog.poll();
+    expect(h.prompts).toHaveLength(0);
+    const unknown = h.warns.filter((w) => w.msg === 'ci_signal_unknown');
+    expect(unknown).toEqual([
+      expect.objectContaining({ fields: expect.objectContaining({ source: 'actions_runs', status: 500 }) }),
+    ]);
+  });
+
+  it('testPollLogsDegradedOncePerInterval', async () => {
+    const h = harness({ checkRuns: fail(403), actions: ok([]), combined: okCombined([]) });
+    const degradedLines = (): number => h.warns.filter((w) => w.msg === 'ci_signal_degraded').length;
+    h.setNow(0);
+    await h.watchdog.poll();
+    h.setNow(10 * 60_000);
+    await h.watchdog.poll();
+    expect(degradedLines()).toBe(1);
+    h.setNow(CI_DEGRADED_LOG_INTERVAL_MS);
+    await h.watchdog.poll();
+    expect(degradedLines()).toBe(2);
+  });
+
+  it('testPollLogsUnknownCheckRunsStatus', async () => {
+    const h = harness({ checkRuns: fail(500), actions: fail(500), combined: failCombined(500) });
+    await h.watchdog.poll();
+    expect(h.prompts).toHaveLength(0);
+    expect(h.warns).toEqual([
+      expect.objectContaining({ msg: 'ci_signal_unknown', fields: expect.objectContaining({ source: 'check_runs', status: 500 }) }),
+    ]);
+  });
+});
+
+describe('check watchdog CI health (papercuts W2 task 6.1 getCiHealth)', () => {
+  it('testCiHealthListsDegradedAndBlindRepos', async () => {
+    const h = harness({ checkRuns: fail(403), actions: fail(500), combined: combinedGreen });
+    await h.watchdog.poll();
+    expect(h.watchdog.getCiHealth()).toEqual({ degraded_repos: [CI_REPO], blind_repos: [CI_REPO] });
+  });
+
+  it('testCiHealthClearsRepoAfterCheckRuns200', async () => {
+    const ci: FakeCi = { checkRuns: fail(403), actions: actionsGreen, combined: combinedGreen };
+    const h = harness(ci);
+    await h.watchdog.poll();
+    expect(h.watchdog.getCiHealth().degraded_repos).toEqual([CI_REPO]);
+    ci.checkRuns = ok([]);
+    await h.watchdog.poll();
+    expect(h.watchdog.getCiHealth()).toEqual({ degraded_repos: [], blind_repos: [] });
+  });
+
+  it('testCiHealthDropsRepoWithoutPolledPrs', async () => {
+    const h = harness({ checkRuns: fail(403), actions: fail(500), combined: combinedGreen });
+    await h.watchdog.poll();
+    h.sessions.list = [];
+    await h.watchdog.poll();
+    expect(h.watchdog.getCiHealth()).toEqual({ degraded_repos: [], blind_repos: [] });
+  });
+
+  it('testCiHealthKeepsRepoOnUnknownStatus', async () => {
+    const ci: FakeCi = { checkRuns: fail(403), actions: fail(500), combined: combinedGreen };
+    const h = harness(ci);
+    await h.watchdog.poll();
+    ci.checkRuns = fail(401);
+    await h.watchdog.poll();
+    expect(h.watchdog.getCiHealth()).toEqual({ degraded_repos: [CI_REPO], blind_repos: [CI_REPO] });
   });
 });

@@ -81,14 +81,14 @@ Rules for every task:
     - New names: `CI_DEGRADED_LOG_INTERVAL_MS`, `CiSignal`, `resolveCiSignal`, `shouldLogDegraded`, `unknownSources`
     - Depends on: 5.1
     - _Requirements: 2.1, 2.2, 2.3, 2.6_
-- [ ] 6. Check watchdog poll and health (pull request 6)
-  - [ ] 6.1 Use the fallback in `poll` and expose `getCiHealth` (C6)
+- [x] 6. Check watchdog poll and health (pull request 6)
+  - [x] 6.1 Use the fallback in `poll` and expose `getCiHealth` (C6)
     - In `createCheckWatchdog` change the `github` dep to `GitHubClient & CiProbeClient`, add the optional `now?: () => number` dep, replace the `getCheckRunsForRef` call with `probeCheckRuns`, call `probeActionsRuns` and `probeCombinedStatus` when check-runs returns `403` or `404`, and run the existing `allTerminal`, `summarizeConclusion`, `nudgeKey` and `injectPrompt` steps on `signal.runs`. Log `ci_signal_degraded` through `log.warn` when `shouldLogDegraded` allows it, tracked per repo. Log `ci_signal_unknown` through `log.warn` (fields `repo`, `source`, `status`) for a check-runs status other than `200`, `403` and `404` (`source` `check_runs`) and for each entry of `signal.unknownSources` (`source` `actions_runs` or `combined_status`; add the source value `actions_runs` beside `check_runs`), rate-limited per repo and source with the same `shouldLogDegraded` helper. Add `getCiHealth()` to the `CheckWatchdog` interface returning sorted `degraded_repos` and `blind_repos` with the membership rules of design C6 (leave on `200`, drop repos with no polled open registered PR, keep on other statuses). No existing Tier 1 test builds the watchdog; `test/tier2/check-watchdog.test.ts` builds it with the real client against the fake GitHub backend and must keep passing unchanged, since the real client provides the probes.
     - Tests: `test/tier1/check-watchdog.test.ts`: `testPollWakesSessionOnFallbackResults`, `testPollLogsDegradedOncePerInterval`, `testCiHealthListsDegradedAndBlindRepos`, `testCiHealthClearsRepoAfterCheckRuns200`, `testCiHealthDropsRepoWithoutPolledPrs`, `testCiHealthKeepsRepoOnUnknownStatus`, `testPollLogsUnknownCheckRunsStatus`, `testPollDoesNotWakeWhenOneFallbackFails` (check-runs `403`, actions `500`, combined `200` all `success`: no prompt is injected and `ci_signal_unknown` is logged with `source` `actions_runs`).
     - New names: `getCiHealth`, `ci_signal_unknown`
     - Depends on: 5.2
     - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 2.6_
-  - [ ] 6.2 Report `degraded_repos` and `blind_repos` on `/health` (C7)
+  - [x] 6.2 Report `degraded_repos` and `blind_repos` on `/health` (C7)
     - Add `ciHealth?` to `HealthState` and the optional `degraded_repos` and `blind_repos` arrays to `HealthResponseBody` in `src/health.ts`; copy them into the body only when `ciHealth` is present. Add `ciHealth?: () => { degraded_repos: string[]; blind_repos: string[] }` to `HealthDeps` (`src/server.ts:17`) and pass its result into the state in the `GET /health` handler. In `src/index.ts` add `ciHealth: () => checkWatchdog.getCiHealth()` to the `health` object (`src/index.ts:988`).
     - Tests: `test/tier1/health.test.ts`: `testHealthIncludesCiRepoLists`, `testHealthOmitsCiRepoListsWhenAbsent`.
     - New names: `ciHealth`
