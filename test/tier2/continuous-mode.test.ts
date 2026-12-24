@@ -20,7 +20,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import * as url from 'node:url';
-import { createSessionManager, type SessionManager } from '../../src/session-mgr.js';
+import { createSessionManager, type SessionBlocker, type SessionManager } from '../../src/session-mgr.js';
 import { createSessionFiles, type SessionFiles } from '../../src/session-files.js';
 import { initDatabase, type Database } from '../../src/db.js';
 import { createLogger, type Logger } from '../../src/log.js';
@@ -95,7 +95,7 @@ function makeFakeGitHub(roadmapSequence: string[]): GitHubClient {
 // ---------------------------------------------------------------------------
 
 interface TestHarness {
-  mgr: SessionManager;
+  mgr: SessionManager & SessionBlocker;
   runner: ContinuousRunner;
 }
 
@@ -641,3 +641,78 @@ describe('held items on the continuous path', () => {
   }, 30_000);
 });
 
+
+// ---------------------------------------------------------------------------
+// Blocked end in the runner (papercuts W2 task 15.1, design C14): a real blocked end goes through
+// the session manager, the grace period and the runner's notifySessionEnded.
+// ---------------------------------------------------------------------------
+
+describe('blocked end on the continuous path (papercuts W2 task 15.1)', () => {
+  it('a blocked end starts the next open item with the ROADMAP unchanged and no no-progress stop', async () => {
+    const github = makeFakeGitHub(['### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n']);
+    const { mgr, runner } = buildHarness(github);
+
+    try {
+      await runner.startRun({ ...CRON_ENTRY, promptFile }, REPO_CONFIG, 'cron');
+      const s1 = runner.getRunState(REPO)?.current_session_id;
+      expect(s1).toBeTruthy();
+      expect(sf.readMeta(s1!).item).toBe('1');
+
+      // Both items stay unchecked: a no-progress check would stop the run here
+      await mgr.blockSession(s1!, { item: '1', question: 'Which token?', reason_code: 'credential' });
+
+      await waitUntil(() => {
+        const sid = runner.getRunState(REPO)?.current_session_id;
+        return sid !== null && sid !== undefined && sid !== s1;
+      }, 15_000);
+
+      const state = runner.getRunState(REPO);
+      expect(state?.status).toBe('running');
+      expect(state?.stop_reason).toBeUndefined();
+      const s2 = state!.current_session_id!;
+      expect(sf.readMeta(s2).item).toBe('2');
+      expect(sf.readMeta(s2).original_prompt).toContain('Held items (skip these): 1.');
+      expect(sf.readMeta(s1!).status).toBe('blocked');
+    } finally {
+      runner.beginShutdown();
+      await mgr.shutdown();
+      await db.shutdown();
+    }
+  }, 60_000);
+
+  it('a blocked end on an item released by unhold and blocked again stops with repeat_blocked', async () => {
+    // Item 1 blocked earlier and was released by `unhold`; it is older than the session the run starts
+    sf.createSession('released-1', 'earlier blocked session');
+    sf.updateMeta('released-1', {
+      repo: REPO,
+      item: '1',
+      status: 'blocked',
+      termination_reason: 'blocked',
+      created_at: 100,
+      completed_at: 100,
+      blocked: { item: '1', released_at: 150 },
+    });
+    const github = makeFakeGitHub(['### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n']);
+    const { mgr, runner } = buildHarness(github);
+
+    try {
+      await runner.startRun({ ...CRON_ENTRY, promptFile }, REPO_CONFIG, 'cron');
+      const s1 = runner.getRunState(REPO)?.current_session_id;
+      expect(s1).toBeTruthy();
+      expect(sf.readMeta(s1!).item).toBe('1');
+
+      await mgr.blockSession(s1!, { item: '1', question: 'Which token?', reason_code: 'credential' });
+
+      await waitUntil(() => runner.getRunState(REPO)?.status === 'stopped', 15_000);
+
+      const state = runner.getRunState(REPO);
+      expect(state?.stop_reason).toBe('repeat_blocked');
+      expect(state?.consecutive_failures).toBe(0);
+      expect(sf.listSessions().filter((m) => m.repo === REPO && m.status === 'active')).toHaveLength(0);
+    } finally {
+      runner.beginShutdown();
+      await mgr.shutdown();
+      await db.shutdown();
+    }
+  }, 60_000);
+});

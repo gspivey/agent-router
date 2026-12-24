@@ -21,7 +21,8 @@ import { parseRoadmap, pickFirstOpenItem, unnamedOpenTasks } from './roadmap.js'
 import type { RoadmapTask } from './roadmap.js';
 import { composeCronPrompt } from './prompt.js';
 import { isPacingBlocked, loadPacingState } from './pacing-gate.js';
-import { deriveHolds } from './holds.js';
+import { deriveHolds, isRepeatBlocked } from './holds.js';
+import { BLOCKED_STATUS } from './session-files.js';
 import type { SessionFiles } from './session-files.js';
 
 // ---------------------------------------------------------------------------
@@ -36,7 +37,8 @@ export type ContinuousRunStopReason =
   | 'roadmap_fetch_failed'
   | 'repeated_failure'
   | 'all_held'
-  | 'run_held';
+  | 'run_held'
+  | 'repeat_blocked';
 
 /** What started a run: a scheduled cron fire, or a manual `start-continuous` kick. */
 export type RunOrigin = 'cron' | 'cli';
@@ -191,6 +193,23 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
   }
 
   /**
+   * The item a blocked session named, read from its meta. A read failure counts as no item, so no
+   * repeat can match that end.
+   */
+  function _blockedItemOf(repo: string, sessionId: string): string | undefined {
+    try {
+      return sessionFiles.readMeta(sessionId).blocked?.item;
+    } catch (err: unknown) {
+      log.warn('Continuous runner: blocked session unreadable, treating as no item', {
+        repo,
+        session_id: sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return undefined;
+    }
+  }
+
+  /**
    * Why a pick returned nothing: `all_held` when an open item exists but every one is held,
    * otherwise `queue_empty`. Only called when `pickFirstOpenItem` returned `null`.
    */
@@ -211,7 +230,8 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       stopReason === 'roadmap_fetch_failed' ||
       stopReason === 'repeated_failure' ||
       stopReason === 'all_held' ||
-      stopReason === 'run_held'
+      stopReason === 'run_held' ||
+      stopReason === 'repeat_blocked'
         ? log.warn.bind(log)
         : log.info.bind(log);
 
@@ -223,10 +243,16 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
   }
 
   /** Queues _continueRun after delayMs. The timer is cleared by requestStop in the pending phase. */
-  function _scheduleContinuation(repo: string, state: ContinuousRunState, delayMs: number, retry: boolean): void {
+  function _scheduleContinuation(
+    repo: string,
+    state: ContinuousRunState,
+    delayMs: number,
+    retry: boolean,
+    afterBlocked = false,
+  ): void {
     state.phase = 'pending';
     const timer = setTimeout(() => {
-      void _continueRun(repo, { retry });
+      void _continueRun(repo, { retry, afterBlocked });
     }, delayMs);
     pendingTimers.set(repo, timer);
   }
@@ -259,7 +285,7 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
     pendingTimers.set(repo, timer);
   }
 
-  async function _continueRun(repo: string, opts: { retry?: boolean } = {}): Promise<void> {
+  async function _continueRun(repo: string, opts: { retry?: boolean; afterBlocked?: boolean } = {}): Promise<void> {
     pendingTimers.delete(repo);
 
     const state = runs.get(repo);
@@ -325,8 +351,9 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
 
       // No-progress check: if unchecked count hasn't decreased, the session
       // didn't tick its ROADMAP item. Retries skip it: the timed-out session never
-      // got to tick its item, so the count is expected to be unchanged.
-      if (opts.retry !== true && uncheckedCount >= state.unchecked_count_at_spawn) {
+      // got to tick its item, so the count is expected to be unchanged. A blocked
+      // end skips it too: the session reported its item unfinishable, not unticked.
+      if (opts.retry !== true && opts.afterBlocked !== true && uncheckedCount >= state.unchecked_count_at_spawn) {
         log.warn('Continuous runner: no progress detected (ROADMAP item not ticked)', {
           repo,
           unchecked_count_at_spawn: state.unchecked_count_at_spawn,
@@ -557,6 +584,32 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
 
         // Continuation via setTimeout(0) — ensures session is fully gone from registry first
         _scheduleContinuation(repo, state, 0, false);
+        return;
+      }
+
+      // Blocked end: the session reported that it cannot finish its item (design C14). A repeat of
+      // an item that was released by unhold and blocked again stops the run; the end is not counted.
+      if (reason === BLOCKED_STATUS) {
+        const item = _blockedItemOf(repo, sessionId);
+        if (item !== undefined && isRepeatBlocked(sessionFiles.listSessions(), repo, item)) {
+          _stopRun(repo, 'repeat_blocked');
+          return;
+        }
+
+        state.consecutive_failures++;
+        if (state.consecutive_failures >= REPEATED_FAILURE_LIMIT) {
+          _stopRun(repo, 'repeated_failure');
+          notify?.(repo, 'repeated_failure', sessionId);
+          return;
+        }
+
+        if (state.stopRequested || shuttingDown) {
+          _stopRun(repo, 'operator_request');
+          return;
+        }
+
+        // The held item is skipped by the next pick, so the continuation runs at once
+        _scheduleContinuation(repo, state, 0, false, true);
         return;
       }
 
