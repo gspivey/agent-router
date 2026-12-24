@@ -34,6 +34,17 @@ interface Harness {
   cleanups: BuildCleanupDeps[];
   clients: FakeClient[];
   logs: string[];
+  /** Count of sendPrompt calls on every fake client (a turn in flight makes a session busy). */
+  sentPrompts: { count: number };
+}
+
+/** Fault and timing switches of a fake client; the test flips them while the daemon runs. */
+interface FakeHooks {
+  /** When it returns true, sendPrompt never resolves, so the session stays busy. */
+  hangPrompts?: () => boolean;
+  /** When it returns true, session/load rejects. */
+  loadFails?: () => boolean;
+  onPrompt?: () => void;
 }
 
 let rootDir: string;
@@ -54,7 +65,7 @@ afterEach(async () => {
   fs.rmSync(rootDir, { recursive: true, force: true });
 });
 
-function createFakeClient(kill: () => Promise<void>): FakeClient {
+function createFakeClient(kill: () => Promise<void>, hooks: FakeHooks = {}): FakeClient {
   let resolveEnded!: () => void;
   const sessionEnded = new Promise<void>((resolve) => {
     resolveEnded = resolve;
@@ -69,8 +80,12 @@ function createFakeClient(kill: () => Promise<void>): FakeClient {
     initialize: () => Promise.resolve(),
     newSession: () => Promise.resolve('fake-kiro-session'),
     newSessionWithPrompt: () => Promise.resolve('fake-kiro-session'),
-    loadSession: () => Promise.resolve(),
-    sendPrompt: () => Promise.resolve(),
+    loadSession: () =>
+      hooks.loadFails?.() === true ? Promise.reject(new Error('session/load failed')) : Promise.resolve(),
+    sendPrompt: () => {
+      hooks.onPrompt?.();
+      return hooks.hangPrompts?.() === true ? new Promise<void>(() => {}) : Promise.resolve();
+    },
     cancel: () => {},
     notifications: { [Symbol.asyncIterator]() { return never; } } as AsyncIterable<ACPNotification>,
     sessionEnded,
@@ -93,6 +108,12 @@ function build(opts: {
   buildCleanup?: (deps: BuildCleanupDeps) => Promise<string[]>;
   /** Wraps the session files, for fault injection. */
   wrapFiles?: (sf: SessionFiles) => SessionFiles;
+  /** Makes sendPrompt hang while it returns true (the session stays busy). */
+  hangPrompts?: () => boolean;
+  /** Makes session/load reject while it returns true. */
+  loadFails?: () => boolean;
+  /** Drain budget of shutdown(); 0 makes a busy session force-killed at once. */
+  shutdownDrainSeconds?: number;
 }): Harness {
   const logs: string[] = [];
   const log = createLogger({ level: 'debug', output: (line: string) => { logs.push(line); } });
@@ -101,6 +122,12 @@ function build(opts: {
   const ends: string[] = [];
   const cleanups: BuildCleanupDeps[] = [];
   const clients: FakeClient[] = [];
+  const sentPrompts = { count: 0 };
+  const hooks: FakeHooks = {
+    ...(opts.hangPrompts !== undefined ? { hangPrompts: opts.hangPrompts } : {}),
+    ...(opts.loadFails !== undefined ? { loadFails: opts.loadFails } : {}),
+    onPrompt: () => { sentPrompts.count++; },
+  };
   const buildCleanup =
     opts.buildCleanup ??
     (async (deps: BuildCleanupDeps): Promise<string[]> => {
@@ -111,7 +138,7 @@ function build(opts: {
     db,
     sessionFiles: sf,
     acpSpawner: () => {
-      const client = createFakeClient(opts.kill ?? (() => Promise.resolve()));
+      const client = createFakeClient(opts.kill ?? (() => Promise.resolve()), hooks);
       clients.push(client);
       return client.acp;
     },
@@ -124,9 +151,10 @@ function build(opts: {
     onSessionEnd: (sessionId: string) => { ends.push(sessionId); },
     agentRunsDir: path.join(rootDir, 'agent-runs'),
     buildCleanup,
+    shutdownDrainSeconds: opts.shutdownDrainSeconds ?? 60,
   });
   managers.push(mgr);
-  return { mgr, sf, ends, cleanups, clients, logs };
+  return { mgr, sf, ends, cleanups, clients, logs, sentPrompts };
 }
 
 /** Create a session whose meta points at a clone path, as a repo-bound session does. */
@@ -307,5 +335,136 @@ describe('build-output cleanup at session end paths', () => {
 
     expect(h.cleanups.length).toBe(0);
     expect(sessionId.length).toBeGreaterThan(0);
+  });
+});
+
+describe('build-output cleanup at terminate, shutdown and failed-resume end paths (task 6.1)', () => {
+  it('testCleanupAfterTerminateSession: an operator terminate deletes the clone outputs', async () => {
+    const h = build({ inactivityMinutes: 60, maxLifetimeMinutes: 60 });
+    const clone = path.join(rootDir, 'clone-terminate');
+    const sessionId = await createWithClone(h, clone);
+
+    await h.mgr.terminateSession(sessionId);
+    await waitFor(() => h.cleanups.length === 1);
+
+    expect(h.cleanups[0]?.worktreePath).toBe(clone);
+  });
+
+  it('testCleanupAfterShutdownOfIdleSession: an idle session shut down without a kiro id is cleaned', async () => {
+    const h = build({ inactivityMinutes: 60, maxLifetimeMinutes: 60 });
+    const clone = path.join(rootDir, 'clone-idle-shutdown');
+    const sessionId = await createWithClone(h, clone);
+    // An empty kiro_session_id makes the session not resumable, so shutdown takes the ending path.
+    h.sf.updateMeta(sessionId, { kiro_session_id: '' });
+
+    await h.mgr.shutdown();
+    await waitFor(() => h.cleanups.length === 1);
+
+    expect(h.cleanups[0]?.worktreePath).toBe(clone);
+  });
+
+  it('testCleanupAfterShutdownOfBusySession: a busy session force-killed at the drain budget is cleaned', async () => {
+    let hang = false;
+    const h = build({
+      inactivityMinutes: 60,
+      maxLifetimeMinutes: 60,
+      hangPrompts: () => hang,
+      shutdownDrainSeconds: 0,
+    });
+    const clone = path.join(rootDir, 'clone-busy-shutdown');
+    const sessionId = await createWithClone(h, clone);
+    h.sf.updateMeta(sessionId, { kiro_session_id: '' });
+    hang = true;
+    void h.mgr.injectPrompt(sessionId, 'more work', 'router').catch(() => {});
+    await waitFor(() => h.sentPrompts.count >= 1);
+
+    await h.mgr.shutdown();
+    await waitFor(() => h.cleanups.length === 1);
+
+    expect(h.cleanups[0]?.worktreePath).toBe(clone);
+  });
+
+  it('testCleanupAfterShutdownOfBusyAlreadyTerminalSession: a busy session already terminal in the drain is cleaned', async () => {
+    let hang = false;
+    const h = build({
+      inactivityMinutes: 60,
+      maxLifetimeMinutes: 60,
+      hangPrompts: () => hang,
+      shutdownDrainSeconds: 0,
+    });
+    const clone = path.join(rootDir, 'clone-busy-terminal');
+    const sessionId = await createWithClone(h, clone);
+    h.sf.updateMeta(sessionId, { kiro_session_id: '' });
+    hang = true;
+    void h.mgr.injectPrompt(sessionId, 'more work', 'router').catch(() => {});
+    await waitFor(() => h.sentPrompts.count >= 1);
+    // The session reached a terminal state while its turn was still in flight.
+    h.sf.updateMeta(sessionId, { status: 'completed', completed_at: Math.floor(Date.now() / 1000) });
+
+    await h.mgr.shutdown();
+    await waitFor(() => h.cleanups.length === 1);
+
+    expect(h.cleanups[0]?.worktreePath).toBe(clone);
+  });
+
+  it('testCleanupOnAbandonOnRestart: a session with no kiro id is abandoned and its clone cleaned at once', async () => {
+    const h = build({ inactivityMinutes: 60, maxLifetimeMinutes: 60 });
+    const clone = path.join(rootDir, 'clone-abandon');
+    const sessionId = await createWithClone(h, clone);
+    h.sf.updateMeta(sessionId, { kiro_session_id: '' });
+
+    const result = await h.mgr.resumeSessions();
+    await waitFor(() => h.cleanups.length === 1);
+
+    expect(result.terminated).toBe(1);
+    expect(h.cleanups[0]?.worktreePath).toBe(clone);
+    expect(h.sf.readMeta(sessionId).status).toBe('abandoned');
+  });
+
+  it('testCleanupAfterFailedResumeKillsClientFirst: the failed resume kills its client before cleaning', async () => {
+    const events: string[] = [];
+    let loadFails = false;
+    const h = build({
+      inactivityMinutes: 60,
+      maxLifetimeMinutes: 60,
+      loadFails: () => loadFails,
+      kill: () => {
+        events.push('kill');
+        return Promise.resolve();
+      },
+      buildCleanup: () => {
+        events.push('cleanup');
+        return Promise.resolve([]);
+      },
+    });
+    const clone = path.join(rootDir, 'clone-failed-resume');
+    await createWithClone(h, clone);
+
+    loadFails = true;
+    const result = await h.mgr.resumeSessions();
+    await waitFor(() => events.includes('cleanup'));
+
+    expect(result.terminated).toBe(1);
+    expect(events).toEqual(['kill', 'cleanup']);
+  });
+
+  it('testShutdownDoesNotAwaitRemoval: a pending removal does not delay shutdown', async () => {
+    const started: BuildCleanupDeps[] = [];
+    const h = build({
+      inactivityMinutes: 60,
+      maxLifetimeMinutes: 60,
+      buildCleanup: (deps) => {
+        started.push(deps);
+        return new Promise<string[]>(() => {});
+      },
+    });
+    const sessionId = await createWithClone(h, path.join(rootDir, 'clone-shutdown-pending'));
+    h.sf.updateMeta(sessionId, { kiro_session_id: '' });
+
+    // A shutdown that awaited the removal would never return and fail the test on timeout.
+    await h.mgr.shutdown();
+    await waitFor(() => started.length === 1);
+
+    expect(started.length).toBe(1);
   });
 });

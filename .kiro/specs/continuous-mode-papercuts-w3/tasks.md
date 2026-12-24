@@ -58,7 +58,7 @@ Rules for every task:
     - Depends on: 4.1
     - _Requirements: 2.1, 2.2, 2.7, 2.8, 2.9, 2.10_
 - [ ] 6. Cleanup at the terminate, shutdown and failed-resume end paths (pull request 6)
-  - [ ] 6.1 Run the cleanup in `terminateSession`, the shutdown paths and `abandonOnRestart` (C3)
+  - [x] 6.1 Run the cleanup in `terminateSession`, the shutdown paths and `abandonOnRestart` (C3)
     - In `src/session-mgr.ts` call `cleanSessionBuildOutputs(sessionId, { ending: true })` (fire-and-forget, as in 5.1; `shutdown()` does not wait for a removal still in flight, because an abandoned removal is idempotent and safe) after `await handle.acp.kill()` and the meta write in `terminateSession` (`:1546`); in the `.finally` of the three shutdown kills (idle `:1821`, busy but already terminal `:1892`, busy `:1923`); and in `abandonOnRestart` (`:724`) as its last step, after `resumeSessions()` has killed, in its catch block (`:1738-1741`), the client that the failed resume spawned (declare the client before the `try` so the catch can reach it, and `await` its `kill()`, logging a rejection), so an `abandonOnRestart` with no client (no `kiro_session_id`) cleans at once.
     - Tests: `test/tier1/session-cleanup.test.ts`: `testCleanupAfterTerminateSession`, `testCleanupAfterShutdownOfIdleSession`, `testCleanupAfterShutdownOfBusySession`, `testCleanupAfterShutdownOfBusyAlreadyTerminalSession`, `testCleanupOnAbandonOnRestart`, `testCleanupAfterFailedResumeKillsClientFirst`, `testShutdownDoesNotAwaitRemoval` (a `buildCleanup` double held open does not delay `shutdown()`).
     - Depends on: 5.1

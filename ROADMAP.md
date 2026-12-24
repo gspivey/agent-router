@@ -38,16 +38,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 
 
-### 210. Cleanup at the terminate, shutdown and failed-resume end paths
-
-Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement task 6.1. Depends on item 209 (the cleanup wiring at the first end paths).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 6.1
-- [ ] Complete · PR: —
-
----
-
 ### 211. ROADMAP grammar
 
 Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -119,6 +109,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 210. Cleanup at the terminate, shutdown and failed-resume end paths
+
+Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 6.1. Depends on item 209 (the cleanup wiring at the first end paths).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 6.1
+- [x] Complete · PR: #288
+
+---
 
 ### 209. Cleanup at the timeout, grace-expiry and subprocess-exit end paths
 
