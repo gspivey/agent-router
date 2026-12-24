@@ -5,6 +5,7 @@ import cron from 'node-cron';
 import { FatalError } from './errors.js';
 import type { NotifyOnSessionEndConfig } from './notify.js';
 import type { ReaperConfig } from './reaper.js';
+import { DEFAULT_MIN_FREE_DISK_GB } from './disk-preflight.js';
 import type { ProjectConfig } from './projects.js';
 import { validateProjects } from './projects.js';
 import { DEFAULT_PACING_THRESHOLD } from './pacing-gate.js';
@@ -70,6 +71,12 @@ export interface AgentRouterConfig {
   credentialMode: 'env' | 'mcp';
   /** Session reaper configuration for automatic disk reclamation. */
   reaper: ReaperConfig;
+  /**
+   * Minimum free disk space, in gibibytes, of the agent-runs directory before a session is
+   * spawned (default 20; 0 disables the check). Optional in the type so typed config literals
+   * keep compiling; `validateConfig` always sets it.
+   */
+  minFreeDiskGb?: number;
   /** Optional project groupings for multi-repo visibility. */
   projects?: ProjectConfig[];
   /**
@@ -902,11 +909,22 @@ export function validateConfig(config: unknown): AgentRouterConfig {
     }
   }
 
+  // minFreeDiskGb: top-level, optional; 0 disables the disk preflight (continuous-mode-papercuts-w3 1.1)
+  let minFreeDiskGb = DEFAULT_MIN_FREE_DISK_GB;
+  const rawMinFreeDiskGb = config['minFreeDiskGb'];
+  if (rawMinFreeDiskGb !== undefined) {
+    if (typeof rawMinFreeDiskGb !== 'number' || !Number.isFinite(rawMinFreeDiskGb) || rawMinFreeDiskGb < 0) {
+      throw new FatalError('Invalid "minFreeDiskGb": must be a number at or above 0');
+    }
+    minFreeDiskGb = rawMinFreeDiskGb;
+  }
+
   const result: AgentRouterConfig = {
     port,
     webhookSecret,
     kiroPath,
     rateLimit: { perPRSeconds },
+    minFreeDiskGb,
     sessionTimeout: {
       inactivityMinutes,
       maxLifetimeMinutes,

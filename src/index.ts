@@ -26,6 +26,7 @@ import type { CliServer } from './cli-server.js';
 import { createGitHubClient, createTokenResolver, resolveSessionTokenEnv } from './github.js';
 import type { GitHubClient } from './github.js';
 import { fireOneShotCron } from './one-shot-item.js';
+import { DEFAULT_MIN_FREE_DISK_GB, skipOneShotForDisk } from './disk-preflight.js';
 import { createDaemonTokenStore } from './daemon-token.js';
 import { createVerifier } from './verify-session.js';
 import { createKiroAdapter } from './adapters/kiro.js';
@@ -202,6 +203,7 @@ function createEventProcessor(deps: {
 
 function setupCronJobs(deps: {
   config: AgentRouterConfig;
+  getConfig: () => AgentRouterConfig;
   db: Database;
   sessionMgr: SessionManager;
   sessionFiles: ReturnType<typeof import('./session-files.js').createSessionFiles>;
@@ -209,15 +211,16 @@ function setupCronJobs(deps: {
   log: Logger;
   github: GitHubClient;
 }): cron.ScheduledTask[] {
-  const { config, db, sessionMgr, sessionFiles, continuousRunner, log, github } = deps;
+  const { config, getConfig, db, sessionMgr, sessionFiles, continuousRunner, log, github } = deps;
   const tasks: cron.ScheduledTask[] = [];
 
   for (const cronEntry of config.cron) {
     const state = db.getCronState(cronEntry.name);
     const paused = state !== null && state.paused;
 
+    // getConfig() at fire time, so a hot-reloaded minFreeDiskGb reaches crons registered at startup.
     const task = cron.schedule(cronEntry.schedule, () => {
-      void handleCronFire(cronEntry, config, sessionMgr, sessionFiles, continuousRunner, log, db, github);
+      void handleCronFire(cronEntry, getConfig(), sessionMgr, sessionFiles, continuousRunner, log, db, github);
     }, { scheduled: !paused });
     tasks.push(task);
     log.info('Cron job registered', { name: cronEntry.name, schedule: cronEntry.schedule, repo: cronEntry.repo, paused });
@@ -302,6 +305,17 @@ async function handleCronFire(
       // is recorded as a run stopped with 'item_failed' before it rethrows.
     }
   } else {
+    // Disk preflight: a one-shot fire on a low disk is skipped and logged (continuous-mode-papercuts-w3 1.1).
+    if (skipOneShotForDisk({
+      dir: config.reaper.agentRunsDir,
+      minFreeDiskGb: config.minFreeDiskGb ?? DEFAULT_MIN_FREE_DISK_GB,
+      statfs: fs.statfsSync,
+      log: cronLog,
+      repo: cronEntry.repo,
+    })) {
+      return;
+    }
+
     // One-shot path: the daemon picks the first open ROADMAP item and names it in the prompt
     // and in meta.item (papercuts W2 task 11.1, design C12).
     try {
@@ -1014,7 +1028,7 @@ async function main(): Promise<void> {
   log.info('HTTP server listening', { port: config.port });
 
   // ---- Task 19.3: Register cron jobs ----
-  let cronTasks = setupCronJobs({ config, db, sessionMgr, sessionFiles, continuousRunner, log, github });
+  let cronTasks = setupCronJobs({ config, getConfig: () => configHolder.current, db, sessionMgr, sessionFiles, continuousRunner, log, github });
 
   // Start CLI IPC server on Unix socket (reuses the single socketPath computed
   // before the session manager — no second, divergent computation).
