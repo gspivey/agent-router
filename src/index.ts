@@ -314,6 +314,7 @@ async function handleCronFire(
         markFired: () => db.setLastFiredAt(cronEntry.name, Math.floor(Date.now() / 1000)),
         roadmapPath: repoConfig?.roadmapPath,
         baseBranch: repoConfig?.baseBranch,
+        sessions: sessionFiles.listSessions(),
       });
       if (sessionId !== null) {
         cronLog.info('Cron session created', { session_id: sessionId, promptFile: cronEntry.promptFile });
