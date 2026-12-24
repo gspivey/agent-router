@@ -106,6 +106,11 @@ All values can be hardcoded or read from environment variables using `"ENV:VAR_N
                                   // 0 disables. Closed sessions end as ended_without_report.
   },
 
+  // Optional — minimum free disk space, in GiB, of the agent-runs directory (reaper.agentRunsDir,
+  // default ~/agent-runs) before a session is spawned (default: 20). A one-shot cron fire on a low
+  // or unreadable disk is skipped and logged. Set 0 to disable the check. Hot-reloadable.
+  "minFreeDiskGb": 20,
+
   // Required — list of repos to monitor
   "repos": [
     {

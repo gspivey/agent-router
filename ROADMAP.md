@@ -37,15 +37,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 
 
-### 205. Disk check and config
-
-Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement task 1.1. Depends on items 196 (runner item selection) and 197 (one-shot item selection) of wave 2, next to whose item pick the disk gate sits; wave 2 (items 187 to 203) builds first.
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 1.1
-- [ ] Complete · PR: —
-
----
 
 ### 206. Disk hold of a continuing run
 
@@ -168,6 +159,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 205. Disk check and config
+
+Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 1.1. Depends on items 196 (runner item selection) and 197 (one-shot item selection) of wave 2, next to whose item pick the disk gate sits; wave 2 (items 187 to 203) builds first.
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 1.1
+- [x] Complete · PR: #283
+
+---
 
 ### 203. Blocked-hold prune warnings
 

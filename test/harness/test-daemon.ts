@@ -38,6 +38,8 @@ export class TestDaemonImpl implements TestDaemon {
       rateLimit: { perPRSeconds: 1 },
       repos: [{ owner: options.owner, name: options.repo }],
       cron: [],
+      // Disable the disk preflight so no daemon test depends on the host's free space.
+      minFreeDiskGb: 0,
     };
 
     const configPath = path.join(this._rootDir, 'config.json');
