@@ -332,28 +332,6 @@ describe('notifySessionEnded', () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it('testBlockedEndStopsRunWithItemFailed: a blocked end stops the run with item_failed (regression guard)', async () => {
-    const mgr = makeSessionMgr();
-    const notify = vi.fn();
-    const runner = createContinuousRunner({
-      getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
-      sessionMgr: mgr as unknown as SessionManager,
-      github: makeGitHub(),
-      log: makeLogger(),
-      notify,
-    });
-    const entry = { ...CRON_ENTRY, promptFile };
-    await runner.startRun(entry, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
-
-    runner.notifySessionEnded('sess-1', 'myorg/myrepo', BLOCKED_STATUS);
-
-    const state = runner.getRunState('myorg/myrepo');
-    expect(state!.status).toBe('stopped');
-    expect(state!.stop_reason).toBe('item_failed');
-    expect(state!.items_completed).toBe(0);
-  });
-
   it('does not count a non-merged termination as a completed item', async () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
@@ -1204,6 +1182,227 @@ describe('held items', () => {
     expect(mgr.createSessionCalls).toHaveLength(1);
     const state = runner.getRunState('myorg/myrepo');
     expect(state!.stop_reason).toBe('run_held');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Papercuts W2 task 15.1: blocked end in the runner (design C14)
+// ---------------------------------------------------------------------------
+
+const THREE_ITEM_ROADMAP = '### 151a. First\n- [ ] Task A\n### 151b. Second\n- [ ] Task B\n### 151c. Third\n- [ ] Task C\n';
+
+/** A blocked session on `repo` that was released by `unhold` at `releasedAt`. */
+function releasedBlockedSession(sessionId: string, createdAt: number, item: string, releasedAt: number): SessionMeta {
+  const meta = blockedSession(sessionId, createdAt, item);
+  meta.blocked = { item, released_at: releasedAt };
+  return meta;
+}
+
+/** A session on `repo` that ended by inactivity timeout (not blocked) and named `item`. */
+function timedOutSession(sessionId: string, createdAt: number, item: string): SessionMeta {
+  return {
+    session_id: sessionId,
+    original_prompt: '',
+    repo: 'myorg/myrepo',
+    status: 'abandoned',
+    created_at: createdAt,
+    completed_at: createdAt,
+    prs: [],
+    item,
+    termination_reason: 'timeout_inactivity',
+  };
+}
+
+describe('blocked end in the runner', () => {
+  it('testBlockedEndContinuesWithoutNoProgressCheck: a blocked end starts the next item with the ROADMAP unchanged', async () => {
+    const mgr = makeSessionMgr();
+    const sessions: SessionMeta[] = [];
+    const log = makeLogger();
+    const runner = createContinuousRunner({
+      getConfig: () => makeConfig(),
+      sessionFiles: makeSessionFilesStub(sessions),
+      sessionMgr: mgr as unknown as SessionManager,
+      github: makeGitHub(HELD_ROADMAP),
+      log,
+    });
+    await runner.startRun({ ...CRON_ENTRY, promptFile }, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
+    expect(mgr.createSessionCalls[0]!.item).toBe('151a');
+
+    // 151a is blocked on disk; both items are still unchecked, so a no-progress check would stop the run
+    sessions.push(blockedSession('sess-1', 200, '151a'));
+    runner.notifySessionEnded('sess-1', REPO_KEY, BLOCKED_STATUS);
+    await vi.runAllTimersAsync();
+
+    const state = runner.getRunState(REPO_KEY);
+    expect(state!.status).toBe('running');
+    expect(state!.stop_reason).toBeUndefined();
+    expect(mgr.createSessionCalls).toHaveLength(2);
+    expect(mgr.createSessionCalls[1]!.item).toBe('151b');
+    expect(mgr.createSessionCalls[1]!.prompt).toContain('Held items (skip these): 151a.');
+    // The blocked end skips the no-progress check without marking the spawn as a retry
+    expect(log.info).toHaveBeenCalledWith('Continuous runner: next session started', expect.objectContaining({ trigger: 'cron' }));
+  });
+
+  it('testBlockedEndStopsRepeatBlocked: an item released by unhold and blocked again stops with repeat_blocked', async () => {
+    const mgr = makeSessionMgr();
+    const sessions: SessionMeta[] = [];
+    const notify = vi.fn();
+    const log = makeLogger();
+    const runner = createContinuousRunner({
+      getConfig: () => makeConfig(),
+      sessionFiles: makeSessionFilesStub(sessions),
+      sessionMgr: mgr as unknown as SessionManager,
+      github: makeGitHub(HELD_ROADMAP),
+      log,
+      notify,
+    });
+    await runner.startRun({ ...CRON_ENTRY, promptFile }, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
+
+    // Earlier 151a blocked and released by unhold; the run picked 151a again (sess-1) and it blocked again
+    sessions.push(releasedBlockedSession('151a-old', 100, '151a', 150));
+    sessions.push(blockedSession('sess-1', 200, '151a'));
+    runner.notifySessionEnded('sess-1', REPO_KEY, BLOCKED_STATUS);
+    await vi.runAllTimersAsync();
+
+    const state = runner.getRunState(REPO_KEY);
+    expect(state!.status).toBe('stopped');
+    expect(state!.stop_reason).toBe('repeat_blocked');
+    expect(state!.consecutive_failures).toBe(0);
+    expect(mgr.createSessionCalls).toHaveLength(1);
+    expect(notify).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalledWith('Continuous run stopped', expect.objectContaining({ stop_reason: 'repeat_blocked' }));
+  });
+
+  it('testBlockedEndAfterOtherEndDoesNotStopRepeatBlocked: a timed-out session between the release and the new block prevents repeat_blocked', async () => {
+    const mgr = makeSessionMgr();
+    const sessions: SessionMeta[] = [];
+    const runner = createContinuousRunner({
+      getConfig: () => makeConfig(),
+      sessionFiles: makeSessionFilesStub(sessions),
+      sessionMgr: mgr as unknown as SessionManager,
+      github: makeGitHub(HELD_ROADMAP),
+      log: makeLogger(),
+    });
+    await runner.startRun({ ...CRON_ENTRY, promptFile }, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
+
+    sessions.push(releasedBlockedSession('151a-old', 100, '151a', 150));
+    sessions.push(timedOutSession('151a-mid', 180, '151a'));
+    sessions.push(blockedSession('sess-1', 200, '151a'));
+    runner.notifySessionEnded('sess-1', REPO_KEY, BLOCKED_STATUS);
+    await vi.runAllTimersAsync();
+
+    const state = runner.getRunState(REPO_KEY);
+    expect(state!.stop_reason).toBeUndefined();
+    expect(state!.consecutive_failures).toBe(1);
+    expect(mgr.createSessionCalls).toHaveLength(2);
+    expect(mgr.createSessionCalls[1]!.item).toBe('151b');
+  });
+
+  it('testBlockedEndsCountTowardRepeatedFailure: the third blocked end stops with repeated_failure and notifies once', async () => {
+    const mgr = makeSessionMgr();
+    const sessions: SessionMeta[] = [];
+    const notify = vi.fn();
+    const runner = createContinuousRunner({
+      getConfig: () => makeConfig(),
+      sessionFiles: makeSessionFilesStub(sessions),
+      sessionMgr: mgr as unknown as SessionManager,
+      github: makeGitHub(THREE_ITEM_ROADMAP),
+      log: makeLogger(),
+      notify,
+    });
+    await runner.startRun({ ...CRON_ENTRY, promptFile }, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
+
+    sessions.push(blockedSession('sess-1', 200, '151a'));
+    runner.notifySessionEnded('sess-1', REPO_KEY, BLOCKED_STATUS);
+    await vi.runAllTimersAsync();
+    expect(mgr.createSessionCalls[1]!.item).toBe('151b');
+
+    sessions.push(blockedSession('sess-2', 300, '151b'));
+    runner.notifySessionEnded('sess-2', REPO_KEY, BLOCKED_STATUS);
+    await vi.runAllTimersAsync();
+    expect(mgr.createSessionCalls[2]!.item).toBe('151c');
+
+    sessions.push(blockedSession('sess-3', 400, '151c'));
+    runner.notifySessionEnded('sess-3', REPO_KEY, BLOCKED_STATUS);
+    await vi.runAllTimersAsync();
+
+    const state = runner.getRunState(REPO_KEY);
+    expect(state!.status).toBe('stopped');
+    expect(state!.stop_reason).toBe('repeated_failure');
+    expect(state!.consecutive_failures).toBe(3);
+    expect(mgr.createSessionCalls).toHaveLength(3);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(REPO_KEY, 'repeated_failure', 'sess-3');
+  });
+
+  it('testBlockedEndWithoutItemDoesNotMatchRepeat: a run-wide blocked end is not a repeat and the next continuation stops run_held', async () => {
+    const mgr = makeSessionMgr();
+    const sessions: SessionMeta[] = [releasedBlockedSession('151a-old', 100, '151a', 150)];
+    const runner = createContinuousRunner({
+      getConfig: () => makeConfig(),
+      sessionFiles: makeSessionFilesStub(sessions),
+      sessionMgr: mgr as unknown as SessionManager,
+      github: makeGitHub(HELD_ROADMAP),
+      log: makeLogger(),
+    });
+    await runner.startRun({ ...CRON_ENTRY, promptFile }, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
+
+    sessions.push(blockedSession('sess-1', 200));
+    runner.notifySessionEnded('sess-1', REPO_KEY, BLOCKED_STATUS);
+
+    const pending = runner.getRunState(REPO_KEY);
+    expect(pending!.status).toBe('running');
+    expect(pending!.consecutive_failures).toBe(1);
+
+    await vi.runAllTimersAsync();
+    expect(runner.getRunState(REPO_KEY)!.stop_reason).toBe('run_held');
+    expect(mgr.createSessionCalls).toHaveLength(1);
+  });
+
+  it('testBlockedEndReadFailureCountsAsNoItem: an unreadable blocked session is not a repeat and still continues', async () => {
+    const mgr = makeSessionMgr();
+    const sessions: SessionMeta[] = [];
+    const runner = createContinuousRunner({
+      getConfig: () => makeConfig(),
+      sessionFiles: makeSessionFilesStub(sessions),
+      sessionMgr: mgr as unknown as SessionManager,
+      github: makeGitHub(HELD_ROADMAP),
+      log: makeLogger(),
+    });
+    await runner.startRun({ ...CRON_ENTRY, promptFile }, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
+
+    // sess-1 is not in the session files, so readMeta throws and the item is unknown
+    runner.notifySessionEnded('sess-1', REPO_KEY, BLOCKED_STATUS);
+    await vi.runAllTimersAsync();
+
+    const state = runner.getRunState(REPO_KEY);
+    expect(state!.stop_reason).toBeUndefined();
+    expect(state!.consecutive_failures).toBe(1);
+    expect(mgr.createSessionCalls).toHaveLength(2);
+    expect(mgr.createSessionCalls[1]!.item).toBe('151a');
+  });
+
+  it('testBlockedEndStopsWhenStopRequested: a stop requested while the session ran stops with operator_request', async () => {
+    const mgr = makeSessionMgr();
+    const sessions: SessionMeta[] = [];
+    const runner = createContinuousRunner({
+      getConfig: () => makeConfig(),
+      sessionFiles: makeSessionFilesStub(sessions),
+      sessionMgr: mgr as unknown as SessionManager,
+      github: makeGitHub(HELD_ROADMAP),
+      log: makeLogger(),
+    });
+    await runner.startRun({ ...CRON_ENTRY, promptFile }, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
+
+    sessions.push(blockedSession('sess-1', 200, '151a'));
+    runner.requestStop(REPO_KEY);
+    runner.notifySessionEnded('sess-1', REPO_KEY, BLOCKED_STATUS);
+    await vi.runAllTimersAsync();
+
+    const state = runner.getRunState(REPO_KEY);
+    expect(state!.status).toBe('stopped');
+    expect(state!.stop_reason).toBe('operator_request');
+    expect(mgr.createSessionCalls).toHaveLength(1);
   });
 });
 

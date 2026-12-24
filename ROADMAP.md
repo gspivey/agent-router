@@ -37,16 +37,6 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 
 
-### 201. Blocked end in the runner
-
-Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
-then implement task 15.1. Depends on item 200 (hold-aware runner selection).
-
-- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 15.1
-- [ ] Complete · PR: —
-
----
-
 ### 202. One-shot holds
 
 Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
@@ -198,6 +188,16 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 ---
 
 ## Completed
+
+### 201. Blocked end in the runner
+
+Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, and `tasks.md` in full,
+then implement task 15.1. Depends on item 200 (hold-aware runner selection).
+
+- Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 15.1
+- [x] Complete · PR: #280
+
+---
 
 ### 200. Runner holds
 
