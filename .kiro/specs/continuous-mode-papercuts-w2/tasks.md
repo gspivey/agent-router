@@ -170,7 +170,7 @@ Rules for every task:
     - Depends on: 10.1, 12.1
     - _Requirements: 5.2, 5.3, 5.5, 5.8_
 - [ ] 15. Blocked end in the runner (pull request 15)
-  - [ ] 15.1 Handle a blocked end in the runner (C14)
+  - [x] 15.1 Handle a blocked end in the runner (C14)
     - Add `'repeat_blocked'` to `ContinuousRunStopReason` and to the warn-level list in `_stopRun`. In `notifySessionEnded` handle reason `blocked` before the `RETRYABLE_TERMINATIONS` check as described in design C14: read `sessionFiles.readMeta(sessionId).blocked?.item` (a read failure counts as no item); stop with `repeat_blocked` when the item is defined and `isRepeatBlocked(sessionFiles.listSessions(), repo, item)` (from `src/holds.ts`) is `true`, which reads the session files on disk and keeps no run state; otherwise add one to `consecutive_failures`, stop with `repeated_failure` and call `notify` at `REPEATED_FAILURE_LIMIT`, stop with `operator_request` when a stop was requested, else call `_scheduleContinuation(repo, state, 0, false, true)`. Add the `afterBlocked` option to `_scheduleContinuation` and `_continueRun` so the no-progress check is skipped without marking the spawn trigger `retry`. Delete `testBlockedEndStopsRunWithItemFailed` from `test/tier1/continuous-runner.test.ts`, which this behaviour replaces.
     - Tests: `test/tier1/continuous-runner.test.ts`: `testBlockedEndContinuesWithoutNoProgressCheck`, `testBlockedEndStopsRepeatBlocked`, `testBlockedEndsCountTowardRepeatedFailure`, `testBlockedEndAfterOtherEndDoesNotStopRepeatBlocked` (session files: `151a` blocked and released, a timeout end for `151a`, then blocked again: no `repeat_blocked`), `testBlockedEndWithoutItemDoesNotMatchRepeat`.
     - New names: `repeat_blocked`, `afterBlocked`
