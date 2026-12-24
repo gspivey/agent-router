@@ -1090,6 +1090,8 @@ export function createSessionManager(deps: {
     } catch {
       // Best effort
     }
+    // Last step: the caller has already killed any client a failed resume spawned.
+    cleanSessionBuildOutputs(sessionId, { ending: true });
   }
 
   /**
@@ -2778,6 +2780,9 @@ export function createSessionManager(deps: {
         // Meta may already be in terminal state if subprocess exited concurrently
       }
 
+      // Build-output cleanup: the agent is dead, and the terminal meta was written (or its write failed).
+      cleanSessionBuildOutputs(sessionId, { ending: true });
+
       // Shutdown the per-session event queue
       await handle.eventQueue.shutdown(5);
 
@@ -2888,6 +2893,8 @@ export function createSessionManager(deps: {
         }
 
         // Attempt to resume via session/load
+        // The client this resume spawned, declared outside the try so the catch can kill it.
+        let spawnedAcp: ACPClient | undefined;
         try {
           // FR-4.6: refuse to resume into a cross-project concurrent session.
           guardConcurrentProjectConflict(meta.repo);
@@ -2903,6 +2910,7 @@ export function createSessionManager(deps: {
             },
             meta.adapter,
           );
+          spawnedAcp = acp;
           registerTurnEndHandler(sessionId, acp);
           await acp.initialize();
           await acp.loadSession(kiroSessionId, mcpServersForSession(sessionId, capToken));
@@ -2961,6 +2969,13 @@ export function createSessionManager(deps: {
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
           log.warn('Failed to resume session, marking terminated_by_restart', { sessionId, error: msg });
+          // The agent this failed resume started must die before the abandon cleans its clone.
+          if (spawnedAcp !== undefined) {
+            await spawnedAcp.kill().catch((killErr: unknown) => {
+              const killMsg = killErr instanceof Error ? killErr.message : String(killErr);
+              log.error('Failed to kill client of failed resume', { sessionId, error: killMsg });
+            });
+          }
           abandonOnRestart(sessionId);
           terminated++;
         }
@@ -3050,10 +3065,13 @@ export function createSessionManager(deps: {
         }
 
         idlePromises.push(
-          handle.acp.kill().catch((err: unknown) => {
-            const msg = err instanceof Error ? err.message : String(err);
-            log.error('Failed to kill idle session during shutdown', { sessionId, error: msg });
-          }),
+          handle.acp
+            .kill()
+            .catch((err: unknown) => {
+              const msg = err instanceof Error ? err.message : String(err);
+              log.error('Failed to kill idle session during shutdown', { sessionId, error: msg });
+            })
+            .finally(() => cleanSessionBuildOutputs(sessionId, { ending: true })),
         );
         idlePromises.push(handle.eventQueue.shutdown(5).catch(() => {}));
       }
@@ -3121,7 +3139,12 @@ export function createSessionManager(deps: {
           const meta = sessionFiles.readMeta(sessionId);
           if (meta.status !== 'active') {
             // Already terminal — subprocess may have exited during drain
-            busyPromises.push(handle.acp.kill().catch(() => {}));
+            busyPromises.push(
+              handle.acp
+                .kill()
+                .catch(() => {})
+                .finally(() => cleanSessionBuildOutputs(sessionId, { ending: true })),
+            );
             busyPromises.push(handle.eventQueue.shutdown(5).catch(() => {}));
             continue;
           }
@@ -3152,10 +3175,13 @@ export function createSessionManager(deps: {
         }
 
         busyPromises.push(
-          handle.acp.kill().catch((err: unknown) => {
-            const msg = err instanceof Error ? err.message : String(err);
-            log.error('Failed to kill busy session during shutdown', { sessionId, error: msg });
-          }),
+          handle.acp
+            .kill()
+            .catch((err: unknown) => {
+              const msg = err instanceof Error ? err.message : String(err);
+              log.error('Failed to kill busy session during shutdown', { sessionId, error: msg });
+            })
+            .finally(() => cleanSessionBuildOutputs(sessionId, { ending: true })),
         );
         busyPromises.push(handle.eventQueue.shutdown(5).catch(() => {}));
       }
