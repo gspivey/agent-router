@@ -44,6 +44,8 @@ export interface SessionMeta {
   completed_at: number | null;
   /** Set when a session ends `blocked` (report_outcome). */
   blocked?: BlockedMeta;
+  /** The ROADMAP item the daemon picked for this session (papercuts W2 task 9.1). */
+  item?: string;
   termination_reason?:
     | 'blocked'
     | 'timeout_inactivity'

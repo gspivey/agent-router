@@ -341,7 +341,7 @@ export interface SessionBlocker {
 }
 
 export interface SessionManager {
-  createSession(originalPrompt: string, repo?: string, readRepos?: string[]): Promise<SessionHandle>;
+  createSession(originalPrompt: string, repo?: string, readRepos?: string[], item?: string): Promise<SessionHandle>;
   hasActiveSessionForRepo(repo: string): boolean;
   injectPrompt(sessionId: string, prompt: string, source: PromptSource): Promise<void>;
   registerPR(sessionId: string, repo: string, prNumber: number): Promise<void>;
@@ -2196,7 +2196,7 @@ export function createSessionManager(deps: {
   }
 
   const manager: SessionManager & SessionBlocker = {
-    async createSession(originalPrompt: string, repo?: string, readRepos?: string[]): Promise<SessionHandle> {
+    async createSession(originalPrompt: string, repo?: string, readRepos?: string[], item?: string): Promise<SessionHandle> {
       // Agent process isolation (FR-4.6): refuse concurrent cross-project
       // sessions when useWorkerUid is on. The `force` flag does NOT bypass this.
       guardConcurrentProjectConflict(repo);
@@ -2248,6 +2248,10 @@ export function createSessionManager(deps: {
       const paths = sessionFiles.createSession(sessionId, originalPrompt);
       if (repo !== undefined) {
         sessionFiles.updateMeta(sessionId, { repo });
+      }
+      // Stored even without a repo, so a session the daemon gave an item always names it.
+      if (item !== undefined) {
+        sessionFiles.updateMeta(sessionId, { item });
       }
 
       // Write credential metadata to session

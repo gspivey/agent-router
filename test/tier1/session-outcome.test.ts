@@ -46,13 +46,18 @@ function makeHarness(opts: {
   status?: string;
   readMetaThrows?: boolean;
   blockSessionRejects?: boolean;
+  /** The `meta.item` the daemon stored when it started the session (papercuts W2 task 9.1). */
+  metaItem?: string;
 } = {}): Harness {
   const handle = {} as unknown as NonNullable<ReturnType<SessionManager['getActiveSession']>>;
   const getActiveSession = vi.fn(() => (opts.active === false ? null : handle));
   const blockSession = vi.fn(async (_sessionId: string, _blocked: BlockedMeta): Promise<void> => {
     if (opts.blockSessionRejects === true) throw new Error('boom');
   });
-  const meta = { status: opts.status ?? 'active' } as unknown as SessionMeta;
+  const meta = {
+    status: opts.status ?? 'active',
+    ...(opts.metaItem !== undefined ? { item: opts.metaItem } : {}),
+  } as unknown as SessionMeta;
   const readMeta = vi.fn(() => {
     if (opts.readMetaThrows === true) throw new Error('meta.json unreadable');
     return meta;
@@ -235,5 +240,31 @@ describe('agent-router prompt: blocked reports', () => {
     ]) {
       expect(bulletText(prompt, leadIn)).toContain('report_outcome');
     }
+  });
+});
+
+// Papercuts W2 task 9.1 (design C3, Requirement 1.17): a session the daemon gave an item can only
+// report that item, so `deriveHolds` never leaves the picked `meta.item` unheld.
+describe('session outcome sink: item mismatch (papercuts W2 task 9.1)', () => {
+  it('testSinkRejectsItemMismatch: a different reported item is refused and logged as item_mismatch', () => {
+    const h = makeHarness({ metaItem: '151b' });
+    expect(h.sink(blockedPayload({ item: '151a', question: 'Stuck' }))).toBe(false);
+    expect(h.blockSession).not.toHaveBeenCalled();
+    expect(h.warn).toHaveBeenCalledWith(
+      'blocked_report_refused',
+      expect.objectContaining({ sessionId: SESSION_ID, reason: 'item_mismatch' }),
+    );
+  });
+
+  it('testSinkAcceptsMatchingItem: the same item as meta.item is accepted', () => {
+    const h = makeHarness({ metaItem: '151b' });
+    expect(h.sink(blockedPayload({ item: '151b' }))).toBe(true);
+    expect(h.blockSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('testSinkAcceptsReportWithoutItemWhenMetaHasItem: a report with no item is unaffected', () => {
+    const h = makeHarness({ metaItem: '151b' });
+    expect(h.sink(blockedPayload({ question: 'Run-wide problem' }))).toBe(true);
+    expect(h.blockSession).toHaveBeenCalledTimes(1);
   });
 });
