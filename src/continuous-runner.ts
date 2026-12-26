@@ -17,19 +17,9 @@ import type { SessionManager } from './session-mgr.js';
 import { AGENT_END_REASON_TURN_END } from './session-mgr.js';
 import type { GitHubClient } from './github.js';
 import { GitHubApiError } from './github.js';
-import { parseRoadmap, pickFirstOpenItem, unnamedOpenTasks } from './roadmap.js';
-import type { RoadmapTask } from './roadmap.js';
+import { parseRoadmap, findNextTask } from './roadmap.js';
 import { composeCronPrompt } from './prompt.js';
 import { isPacingBlocked, loadPacingState } from './pacing-gate.js';
-import { deriveHolds, isRepeatBlocked } from './holds.js';
-import { BLOCKED_STATUS } from './session-files.js';
-import type { SessionFiles } from './session-files.js';
-import {
-  checkDiskSpace,
-  DEFAULT_MIN_FREE_DISK_GB,
-  DISK_RECHECK_INTERVAL_S,
-} from './disk-preflight.js';
-import type { DiskCheck, StatfsFn } from './disk-preflight.js';
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -41,10 +31,7 @@ export type ContinuousRunStopReason =
   | 'item_failed'
   | 'no_progress'
   | 'roadmap_fetch_failed'
-  | 'repeated_failure'
-  | 'all_held'
-  | 'run_held'
-  | 'repeat_blocked';
+  | 'repeated_failure';
 
 /** What started a run: a scheduled cron fire, or a manual `start-continuous` kick. */
 export type RunOrigin = 'cron' | 'cli';
@@ -96,16 +83,7 @@ export type ContinuousRunPhase =
   | 'pending'         // setTimeout(0) queued, waiting to fire
   | 'fetching'        // Awaiting GitHub ROADMAP fetch
   | 'spawning'        // Awaiting createSession
-  | 'held_pacing'     // Spawn held by the pacing gate; re-checked every PACING_CHECK_INTERVAL_MINUTES
-  | 'disk_low';       // Spawn held by the disk check; re-checked every DISK_RECHECK_INTERVAL_S
-
-/** Why a held spawn waits: the disk check failed (low free space, or the free space cannot be read). */
-export interface DiskHoldNotice {
-  reason: 'disk_low';
-  availableGb: number | null;
-  thresholdGb: number;
-  error?: string;
-}
+  | 'held_pacing';    // Spawn held by the pacing gate; re-checked every PACING_CHECK_INTERVAL_MINUTES
 
 export interface ContinuousRunState {
   repo: string;
@@ -125,8 +103,6 @@ export interface ContinuousRunState {
   current_session_id: string | null;
   /** Number of unchecked items when current session started, for no-progress detection. */
   unchecked_count_at_spawn: number;
-  /** True from the first disk hold until the next passed check; a hold notifies only when this is false. */
-  disk_low_seen: boolean;
   started_at: number;   // Unix seconds
   stopped_at?: number;  // Unix seconds, set on stop
 }
@@ -141,8 +117,8 @@ export interface ContinuousRunDTO {
   current_session_id: string | null;
   started_at: number;
   stopped_at?: number;
-  /** `held_pacing` or `disk_low` only while the run is running and held by that gate. */
-  phase?: 'held_pacing' | 'disk_low';
+  /** `held_pacing` only while the run is running and held by the pacing gate. */
+  phase?: 'held_pacing';
 }
 
 export interface ContinuousRunner {
@@ -174,25 +150,17 @@ export interface ContinuousRunnerDeps {
   /** Read at call time so hot-reloaded repo config (ROADMAP path, base branch) applies. */
   getConfig: () => AgentRouterConfig;
   sessionMgr: SessionManager;
-  /** Read for the hold derivation (`deriveHolds`) before each pick (papercuts W2, design C14). */
-  sessionFiles: Pick<SessionFiles, 'listSessions' | 'readMeta'>;
   github: GitHubClient;
   log: Logger;
   /** Called when a run stops with `repeated_failure`. Later stop-notification items reuse it. */
   notify?: (repo: string, stopReason: ContinuousRunStopReason, lastSessionId: string) => void;
   /** Retry backoff in milliseconds per slot; defaults to RETRY_BACKOFF_MINUTES. Tests shorten it. */
   retryBackoffMs?: readonly number[];
-  /** Free-space read for the disk gate; defaults to fs.statfsSync. Tests inject. */
-  statfs?: StatfsFn;
-  /** Called once per disk hold (not on re-checks that still find the disk low). */
-  notifyHold?: (repo: string, hold: DiskHoldNotice) => void;
 }
 
 export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRunner {
-  const { getConfig, sessionMgr, sessionFiles, github, log } = deps;
+  const { getConfig, sessionMgr, github, log } = deps;
   const notify = deps.notify;
-  const notifyHold = deps.notifyHold;
-  const statfs: StatfsFn = deps.statfs ?? ((dir) => fs.statfsSync(dir));
   const retryBackoffMs = deps.retryBackoffMs ?? RETRY_BACKOFF_MINUTES.map((m) => m * 60_000);
 
   const runs = new Map<string, ContinuousRunState>();
@@ -203,42 +171,6 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
   // ---------------------------------------------------------------------------
   // Private helpers
   // ---------------------------------------------------------------------------
-
-  /** Open tasks with no `### <id>.` heading cannot be picked; warn about each so they are not skipped silently. */
-  function _logUnnamedTasks(repo: string, tasks: readonly RoadmapTask[]): void {
-    for (const task of unnamedOpenTasks(tasks)) {
-      log.warn('Continuous runner: skipped ROADMAP task with no item heading', {
-        repo,
-        line: task.line + 1,
-        task: task.text,
-      });
-    }
-  }
-
-  /**
-   * The item a blocked session named, read from its meta. A read failure counts as no item, so no
-   * repeat can match that end.
-   */
-  function _blockedItemOf(repo: string, sessionId: string): string | undefined {
-    try {
-      return sessionFiles.readMeta(sessionId).blocked?.item;
-    } catch (err: unknown) {
-      log.warn('Continuous runner: blocked session unreadable, treating as no item', {
-        repo,
-        session_id: sessionId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return undefined;
-    }
-  }
-
-  /**
-   * Why a pick returned nothing: `all_held` when an open item exists but every one is held,
-   * otherwise `queue_empty`. Only called when `pickFirstOpenItem` returned `null`.
-   */
-  function _unpickedStopReason(tasks: readonly RoadmapTask[]): ContinuousRunStopReason {
-    return tasks.some((t) => !t.checked && t.item !== undefined) ? 'all_held' : 'queue_empty';
-  }
 
   function _stopRun(repo: string, stopReason: ContinuousRunStopReason): void {
     const state = runs.get(repo);
@@ -251,10 +183,7 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       stopReason === 'item_failed' ||
       stopReason === 'no_progress' ||
       stopReason === 'roadmap_fetch_failed' ||
-      stopReason === 'repeated_failure' ||
-      stopReason === 'all_held' ||
-      stopReason === 'run_held' ||
-      stopReason === 'repeat_blocked'
+      stopReason === 'repeated_failure'
         ? log.warn.bind(log)
         : log.info.bind(log);
 
@@ -266,16 +195,10 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
   }
 
   /** Queues _continueRun after delayMs. The timer is cleared by requestStop in the pending phase. */
-  function _scheduleContinuation(
-    repo: string,
-    state: ContinuousRunState,
-    delayMs: number,
-    retry: boolean,
-    afterBlocked = false,
-  ): void {
+  function _scheduleContinuation(repo: string, state: ContinuousRunState, delayMs: number, retry: boolean): void {
     state.phase = 'pending';
     const timer = setTimeout(() => {
-      void _continueRun(repo, { retry, afterBlocked });
+      void _continueRun(repo, { retry });
     }, delayMs);
     pendingTimers.set(repo, timer);
   }
@@ -308,56 +231,7 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
     pendingTimers.set(repo, timer);
   }
 
-  /**
-   * Holds a run before its spawn on a low or unreadable disk: no session, phase `disk_low`, one
-   * notification per hold (none on re-checks that still find the disk low), re-check after
-   * DISK_RECHECK_INTERVAL_S through a retry continuation.
-   */
-  function _holdForDisk(repo: string, state: ContinuousRunState, check: Extract<DiskCheck, { ok: false }>): void {
-    state.phase = 'disk_low';
-    const fields = {
-      repo,
-      availableGb: check.availableGb,
-      thresholdGb: check.thresholdGb,
-      ...(check.error !== undefined ? { error: check.error } : {}),
-    };
-    if (state.disk_low_seen) {
-      log.info('Continuous runner: spawn still held, disk low or unreadable', fields);
-    } else {
-      state.disk_low_seen = true;
-      log.warn('Continuous runner: spawn held, disk low or unreadable', fields);
-      notifyHold?.(repo, {
-        reason: 'disk_low',
-        availableGb: check.availableGb,
-        thresholdGb: check.thresholdGb,
-        ...(check.error !== undefined ? { error: check.error } : {}),
-      });
-    }
-    const timer = setTimeout(() => {
-      void _continueRun(repo, { retry: true });
-    }, DISK_RECHECK_INTERVAL_S * 1000);
-    pendingTimers.set(repo, timer);
-  }
-
-  /**
-   * The disk gate of a spawn, shared by startRun and _continueRun: true when a low or unreadable
-   * disk held the spawn. With minFreeDiskGb 0 it passes without reading reaper.agentRunsDir.
-   */
-  function _heldForDisk(repo: string, state: ContinuousRunState): boolean {
-    const minFreeDiskGb = getConfig().minFreeDiskGb ?? DEFAULT_MIN_FREE_DISK_GB;
-    if (minFreeDiskGb <= 0) return false;
-    const check = checkDiskSpace({
-      dir: getConfig().reaper.agentRunsDir,
-      minFreeDiskGb,
-      statfs,
-      log,
-    });
-    if (check.ok) return false;
-    _holdForDisk(repo, state, check);
-    return true;
-  }
-
-  async function _continueRun(repo: string, opts: { retry?: boolean; afterBlocked?: boolean } = {}): Promise<void> {
+  async function _continueRun(repo: string, opts: { retry?: boolean } = {}): Promise<void> {
     pendingTimers.delete(repo);
 
     const state = runs.get(repo);
@@ -423,9 +297,8 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
 
       // No-progress check: if unchecked count hasn't decreased, the session
       // didn't tick its ROADMAP item. Retries skip it: the timed-out session never
-      // got to tick its item, so the count is expected to be unchanged. A blocked
-      // end skips it too: the session reported its item unfinishable, not unticked.
-      if (opts.retry !== true && opts.afterBlocked !== true && uncheckedCount >= state.unchecked_count_at_spawn) {
+      // got to tick its item, so the count is expected to be unchanged.
+      if (opts.retry !== true && uncheckedCount >= state.unchecked_count_at_spawn) {
         log.warn('Continuous runner: no progress detected (ROADMAP item not ticked)', {
           repo,
           unchecked_count_at_spawn: state.unchecked_count_at_spawn,
@@ -435,18 +308,11 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
         return;
       }
 
-      _logUnnamedTasks(repo, tasks);
-      const holds = deriveHolds(sessionFiles.listSessions(), repo);
-      if (holds.runHeld) {
-        _stopRun(repo, 'run_held');
-        return;
-      }
-      const nextTask = pickFirstOpenItem(tasks, holds.items);
-      const held = [...holds.items].sort();
+      const nextTask = findNextTask(tasks);
 
       if (nextTask === null) {
-        // Every open item is held, or the queue is empty
-        _stopRun(repo, _unpickedStopReason(tasks));
+        // Queue is empty
+        _stopRun(repo, 'queue_empty');
         return;
       }
 
@@ -462,11 +328,6 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
         _stopRun(repo, 'item_failed');
         return;
       }
-
-      // Disk gate: no spawn while the agent-runs disk is low or its free space cannot be read.
-      if (_heldForDisk(repo, state)) return;
-      const resumedFromHold = state.disk_low_seen;
-      state.disk_low_seen = false;
 
       // Pacing gate: hold the spawn while the Claude usage windows are nearly used
       if (_pacingBlocked(repo)) {
@@ -495,10 +356,8 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       const spawnTrigger: RunTrigger = opts.retry === true ? 'retry' : state.trigger;
       try {
         const handle = await sessionMgr.createSession(
-          composeCronPrompt(promptContent, repo, { id: nextTask.item, held }),
+          composeCronPrompt(promptContent, repo),
           repo,
-          undefined,
-          nextTask.item,
         );
         state.phase = 'session_active';
         state.current_session_id = handle.sessionId;
@@ -507,10 +366,8 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
           continuous_run_repo: repo,
           items_completed_before_this_item: state.items_completed,
           next_task: nextTask.text,
-          item: nextTask.item,
           session_id: handle.sessionId,
           trigger: spawnTrigger,
-          ...(resumedFromHold ? { resumed_from_disk_hold: true } : {}),
         });
       } catch (err: unknown) {
         log.error('Continuous runner: failed to create next session', {
@@ -562,23 +419,19 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       const roadmapPath = repoConfig.roadmapPath ?? 'ROADMAP.md';
       const baseBranch = repoConfig.baseBranch ?? 'development';
 
-      // A failed fetch throws before any run state or session exists, so nothing is recorded.
-      let roadmapContent: string;
+      let initialUncheckedCount = 0;
       try {
-        roadmapContent = await github.getFileContents(owner, name, roadmapPath, baseBranch);
+        const roadmapContent = await github.getFileContents(owner, name, roadmapPath, baseBranch);
+        const tasks = parseRoadmap(roadmapContent);
+        initialUncheckedCount = tasks.filter((t) => !t.checked).length;
       } catch (err: unknown) {
-        log.error('Continuous runner: failed to fetch ROADMAP in startRun', {
+        log.warn('Continuous runner: could not fetch initial ROADMAP count, using 0', {
           repo,
           error: err instanceof Error ? err.message : String(err),
         });
-        throw err;
+        // Non-fatal: we still start the run; no-progress detection may be imprecise
+        initialUncheckedCount = 0;
       }
-      const tasks = parseRoadmap(roadmapContent);
-      const initialUncheckedCount = tasks.filter((t) => !t.checked).length;
-      _logUnnamedTasks(repo, tasks);
-      const holds = deriveHolds(sessionFiles.listSessions(), repo);
-      const nextTask = holds.runHeld ? null : pickFirstOpenItem(tasks, holds.items);
-      const held = [...holds.items].sort();
 
       const state: ContinuousRunState = {
         repo,
@@ -592,24 +445,9 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
         consecutive_failures: 0,
         current_session_id: null,
         unchecked_count_at_spawn: initialUncheckedCount,
-        disk_low_seen: false,
         started_at: Math.floor(Date.now() / 1000),
       };
       runs.set(repo, state);
-
-      if (holds.runHeld) {
-        _stopRun(repo, 'run_held');
-        return;
-      }
-      if (nextTask === null) {
-        // Every open item is held, absent or checked: record the run stopped, spawn nothing.
-        _stopRun(repo, _unpickedStopReason(tasks));
-        return;
-      }
-
-      // Disk gate, as in _continueRun: a low disk holds the first spawn; the run stays running
-      // and its re-check resumes through _continueRun.
-      if (_heldForDisk(repo, state)) return;
 
       // Pacing gate: hold the first spawn while the Claude usage windows are nearly used
       if (_pacingBlocked(repo)) {
@@ -620,10 +458,8 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       // Spawn the first session
       try {
         const handle = await sessionMgr.createSession(
-          composeCronPrompt(promptContent, repo, { id: nextTask.item, held }),
+          composeCronPrompt(promptContent, repo),
           repo,
-          undefined,
-          nextTask.item,
         );
         state.current_session_id = handle.sessionId;
         state.phase = 'session_active';
@@ -670,32 +506,6 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
         return;
       }
 
-      // Blocked end: the session reported that it cannot finish its item (design C14). A repeat of
-      // an item that was released by unhold and blocked again stops the run; the end is not counted.
-      if (reason === BLOCKED_STATUS) {
-        const item = _blockedItemOf(repo, sessionId);
-        if (item !== undefined && isRepeatBlocked(sessionFiles.listSessions(), repo, item)) {
-          _stopRun(repo, 'repeat_blocked');
-          return;
-        }
-
-        state.consecutive_failures++;
-        if (state.consecutive_failures >= REPEATED_FAILURE_LIMIT) {
-          _stopRun(repo, 'repeated_failure');
-          notify?.(repo, 'repeated_failure', sessionId);
-          return;
-        }
-
-        if (state.stopRequested || shuttingDown) {
-          _stopRun(repo, 'operator_request');
-          return;
-        }
-
-        // The held item is skipped by the next pick, so the continuation runs at once
-        _scheduleContinuation(repo, state, 0, false, true);
-        return;
-      }
-
       // Non-merged, non-timeout termination — stop the chain
       if (!isRetryableTermination(reason)) {
         _stopRun(repo, 'item_failed');
@@ -739,8 +549,8 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
       state.stopRequested = true;
       log.info('Continuous runner: stop requested', { repo });
 
-      // Phase-aware immediate stop: if pending or held by the pacing or disk gate, clear the timer and stop now
-      if (state.phase === 'pending' || state.phase === 'held_pacing' || state.phase === 'disk_low') {
+      // Phase-aware immediate stop: if pending or held by the pacing gate, clear the timer and stop now
+      if (state.phase === 'pending' || state.phase === 'held_pacing') {
         const timer = pendingTimers.get(repo);
         if (timer !== undefined) {
           clearTimeout(timer);
@@ -774,9 +584,6 @@ export function createContinuousRunner(deps: ContinuousRunnerDeps): ContinuousRu
         // `_stopRun` leaves phase as it was, so a run stopped while held must not report held_pacing
         if (state.status === 'running' && state.phase === 'held_pacing') {
           dto.phase = 'held_pacing';
-        }
-        if (state.status === 'running' && state.phase === 'disk_low') {
-          dto.phase = 'disk_low';
         }
         return dto;
       });
