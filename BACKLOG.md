@@ -3726,7 +3726,7 @@ the AgentRouter member workspace (seed, path, decoded value and replay output).
 - **PR-2:** Scrub item/ROADMAP wording from the KEEP set: `GREEN_PR_PROMPT_TEXT`, `blocked.item` / `released_at` / `ITEM_ID_PATTERN` in session files, `report_outcome` schema, and prompt references. ~10 files, ~150 lines.
 - **Spec + PR-3:** Generic loop spec (`.kiro/specs/generic-run-loop/`), then runner rewrite (~600 → ~350 lines), disk gate rebuild, closed-union renames (`item_failed` → `session_not_merged`, `items_completed` → `sessions_merged`), and full Tier 1/2 test rewrite (~40 files, 2 sessions).
 - **PR-4:** Delete `roadmap.ts`, `roadmap-importer.ts`, config `roadmapPath` and `roadmap` blocks, their 4 test files, and UPDATE README.md / PRODUCT.md text. ~10 files, ~900 lines net.
-- **Deploy D2:** Prompt phase B (held items, `grep -vF 'HELD:'`), `ar_status.py` mapping update, and cron restart.
+- **Deploy D2:** Deploy the branch with PR-3 and PR-4. Operator prompt and tooling changes for the new stop reasons live outside Agent Router.
 
 **Mini spec.**
 
