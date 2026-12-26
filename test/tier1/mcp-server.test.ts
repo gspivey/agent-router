@@ -24,7 +24,7 @@ import * as url from 'node:url';
 import * as cp from 'node:child_process';
 
 import { resolveAgentSocket } from '../../src/mcp-server.js';
-import { ITEM_ID_PATTERN, BLOCKED_NEEDS_VALUES } from '../../src/session-files.js';
+import { BLOCKED_NEEDS_VALUES } from '../../src/session-files.js';
 
 const __dirname = path.dirname(url.fileURLToPath(import.meta.url));
 const MCP_SERVER_PATH = path.resolve(__dirname, '../../src/mcp-server.ts');
@@ -253,28 +253,11 @@ describe('MCP server (item 85)', () => {
     );
   });
 
-  it('testReportOutcomeSchemaRequiresBlockedItem: blocked declares item as required', async () => {
+  it('testReportOutcomeSchemaRequiresQuestion: blocked declares question as required', async () => {
     const resp = await mcp.listTools();
     const blocked = blockedArgSchema(resp.result!.tools!);
-    expect(blocked.required).toEqual(['item']);
+    expect(blocked.required).toEqual(['question']);
     expect(blocked.properties?.['needs']?.enum).toEqual([...BLOCKED_NEEDS_VALUES]);
-  });
-
-  it('testReportOutcomeSchemaItemPattern: the item pattern is the item-id pattern', async () => {
-    const resp = await mcp.listTools();
-    const item = blockedArgSchema(resp.result!.tools!).properties?.['item'];
-    expect(item?.pattern).toBe(ITEM_ID_PATTERN.source);
-    const pattern = new RegExp(item?.pattern ?? '');
-    expect(pattern.test('151a')).toBe(true);
-    expect(pattern.test('152')).toBe(true);
-    expect(pattern.test('151A')).toBe(false);
-    expect(pattern.test('item 151a')).toBe(false);
-  });
-
-  it('testReportOutcomeSchemaItemAllowsNull: item may be null for a run-wide hold', async () => {
-    const resp = await mcp.listTools();
-    const item = blockedArgSchema(resp.result!.tools!).properties?.['item'];
-    expect(item?.type).toEqual(['string', 'null']);
   });
 
   it('github_http_forward relays op "github_forward" (not get_token) with session id + cap token', async () => {

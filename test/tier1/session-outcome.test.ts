@@ -72,17 +72,16 @@ function makeHarness(opts: {
 describe('session outcome sink: accepted reports', () => {
   it('testSinkBlocksActiveSession: starts blockSession and returns true', () => {
     const h = makeHarness();
-    const accepted = h.sink(blockedPayload({ item: '151a', question: 'Which token?', reason_code: 'credential' }));
+    const accepted = h.sink(blockedPayload({ question: 'Which token?', reason_code: 'credential' }));
     expect(accepted).toBe(true);
     expect(h.blockSession).toHaveBeenCalledTimes(1);
     expect(h.blockSession).toHaveBeenCalledWith(SESSION_ID, {
-      item: '151a',
       question: 'Which token?',
       reason_code: 'credential',
     });
   });
 
-  it('testSinkAcceptsReportWithoutItem: stores the report with no item key', () => {
+  it('testSinkAcceptsReportWithQuestionOnly: stores the report with no item key', () => {
     const h = makeHarness();
     expect(h.sink(blockedPayload({ question: 'Run-wide problem' }))).toBe(true);
     const stored = h.blockSession.mock.calls[0]?.[1] as BlockedMeta;
@@ -93,8 +92,8 @@ describe('session outcome sink: accepted reports', () => {
   it('testSinkAcceptsChoiceOptions: stores options and needs', () => {
     const h = makeHarness();
     const options = ['rename the API', 'keep the old name'];
-    expect(h.sink(blockedPayload({ item: '152', options, needs: 'decision' }))).toBe(true);
-    expect(h.blockSession).toHaveBeenCalledWith(SESSION_ID, { item: '152', options, needs: 'decision' });
+    expect(h.sink(blockedPayload({ options, needs: 'decision' }))).toBe(true);
+    expect(h.blockSession).toHaveBeenCalledWith(SESSION_ID, { options, needs: 'decision' });
   });
 
   it('testSinkAcceptsMissingBlockedArgument: a blocked report with no blocked object is a run-wide hold', () => {
@@ -103,15 +102,9 @@ describe('session outcome sink: accepted reports', () => {
     expect(h.blockSession).toHaveBeenCalledWith(SESSION_ID, {});
   });
 
-  it('testSinkAcceptsNumericItem: a numeric item is stored as its decimal string', () => {
-    const h = makeHarness();
-    expect(h.sink(blockedPayload({ item: 152 }))).toBe(true);
-    expect(h.blockSession).toHaveBeenCalledWith(SESSION_ID, { item: '152' });
-  });
-
   it('testSinkLogsBlockFailure: a rejected blockSession is logged, not thrown', async () => {
     const h = makeHarness({ blockSessionRejects: true });
-    expect(h.sink(blockedPayload({ item: '151a' }))).toBe(true);
+    expect(h.sink(blockedPayload({ question: 'q' }))).toBe(true);
     await vi.waitFor(() => expect(h.error).toHaveBeenCalledTimes(1));
     expect(h.error).toHaveBeenCalledWith('blocked_session_failed', { sessionId: SESSION_ID, error: 'boom' });
   });
@@ -121,7 +114,7 @@ describe('session outcome sink: refused reports', () => {
   it('testSinkReturnsFalseForOtherOutcomes: succeeded, failed and cancelled never reach the parser', () => {
     for (const outcome of ['succeeded', 'failed', 'cancelled']) {
       const h = makeHarness();
-      expect(h.sink(blockedPayload({ item: '151a' }, { outcome }))).toBe(false);
+      expect(h.sink(blockedPayload({ question: 'q' }, { outcome }))).toBe(false);
       expect(h.readMeta).not.toHaveBeenCalled();
       expect(h.blockSession).not.toHaveBeenCalled();
     }
@@ -129,7 +122,7 @@ describe('session outcome sink: refused reports', () => {
 
   it('testSinkRejectsBadOptions: non-string options leave the session active', () => {
     const h = makeHarness();
-    expect(h.sink(blockedPayload({ item: '151a', options: ['ok', 3] }))).toBe(false);
+    expect(h.sink(blockedPayload({ question: 'q', options: ['ok', 3] }))).toBe(false);
     expect(h.blockSession).not.toHaveBeenCalled();
     expect(h.warn).toHaveBeenCalledWith('blocked_report_refused', {
       sessionId: SESSION_ID,
@@ -137,9 +130,9 @@ describe('session outcome sink: refused reports', () => {
     });
   });
 
-  it('testSinkRejectsBadItem: an item that is not an item id is refused', () => {
+  it('testSinkRejectsBadNeeds: a needs value not in BLOCKED_NEEDS_VALUES is refused', () => {
     const h = makeHarness();
-    expect(h.sink(blockedPayload({ item: '151A' }))).toBe(false);
+    expect(h.sink(blockedPayload({ needs: 'coffee' }))).toBe(false);
     expect(h.blockSession).not.toHaveBeenCalled();
     expect(h.warn).toHaveBeenCalledWith('blocked_report_refused', {
       sessionId: SESSION_ID,
@@ -155,7 +148,7 @@ describe('session outcome sink: refused reports', () => {
 
   it('testSinkRejectsUnreadableMeta: a registered session whose meta.json cannot be read is refused', () => {
     const h = makeHarness({ readMetaThrows: true });
-    expect(h.sink(blockedPayload({ item: '151a' }))).toBe(false);
+    expect(h.sink(blockedPayload({ question: 'q' }))).toBe(false);
     expect(h.blockSession).not.toHaveBeenCalled();
     expect(h.warn).toHaveBeenCalledWith('blocked_report_refused', {
       sessionId: SESSION_ID,
@@ -166,7 +159,7 @@ describe('session outcome sink: refused reports', () => {
 
   it('testSinkRejectsUnknownSession: an unregistered session is refused', () => {
     const h = makeHarness({ active: false });
-    expect(h.sink(blockedPayload({ item: '151a' }))).toBe(false);
+    expect(h.sink(blockedPayload({ question: 'q' }))).toBe(false);
     expect(h.blockSession).not.toHaveBeenCalled();
     expect(h.warn).toHaveBeenCalledWith('blocked_report_refused', {
       sessionId: SESSION_ID,
@@ -177,7 +170,7 @@ describe('session outcome sink: refused reports', () => {
   it('testSinkRejectsSessionAlreadyEnding: a session whose meta is no longer active is refused', () => {
     for (const status of ['blocked', 'completed']) {
       const h = makeHarness({ status });
-      expect(h.sink(blockedPayload({ item: '151a' }))).toBe(false);
+      expect(h.sink(blockedPayload({ question: 'q' }))).toBe(false);
       expect(h.blockSession).not.toHaveBeenCalled();
       expect(h.warn).toHaveBeenCalledWith('blocked_report_refused', {
         sessionId: SESSION_ID,
@@ -189,10 +182,10 @@ describe('session outcome sink: refused reports', () => {
 
   it('testSinkLogsRejectionReason: each refusal logs its own reason code', () => {
     const reasons: Array<[string, Harness, Payload]> = [
-      ['invalid_report', makeHarness(), blockedPayload({ item: 'bad id' })],
-      ['unknown_session', makeHarness({ active: false }), blockedPayload({ item: '151a' })],
-      ['unreadable_meta', makeHarness({ readMetaThrows: true }), blockedPayload({ item: '151a' })],
-      ['not_active', makeHarness({ status: 'blocked' }), blockedPayload({ item: '151a' })],
+      ['invalid_report', makeHarness(), blockedPayload({ needs: 'coffee' })],
+      ['unknown_session', makeHarness({ active: false }), blockedPayload({ question: 'q' })],
+      ['unreadable_meta', makeHarness({ readMetaThrows: true }), blockedPayload({ question: 'q' })],
+      ['not_active', makeHarness({ status: 'blocked' }), blockedPayload({ question: 'q' })],
     ];
     for (const [reason, h, payload] of reasons) {
       expect(h.sink(payload)).toBe(false);
@@ -221,7 +214,7 @@ describe('agent-router prompt: blocked reports', () => {
     expect(at).toBeGreaterThan(-1);
     const section = prompt.slice(at);
     expect(section).toContain('report_outcome');
-    expect(section).toContain('blocked.item');
+    expect(section).not.toContain('blocked.item');
     expect(section).toContain('blocked.question');
     expect(section).toContain('blocked.reason_code');
   });

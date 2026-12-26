@@ -5,7 +5,6 @@ import {
   BLOCKED_NEEDS_VALUES,
   BLOCKED_OPTION_MAX_LENGTH,
   BLOCKED_OPTIONS_MAX_COUNT,
-  ITEM_ID_PATTERN,
 } from './session-files.js';
 
 export interface McpContext {
@@ -190,13 +189,8 @@ const MCP_TOOLS: McpToolDefinition[] = [
         reason: { type: 'string', description: 'Optional free-text reason for humans' },
         blocked: {
           type: 'object',
-          description: 'Required when outcome=blocked: the ROADMAP item you could not finish and why.',
+          description: 'Required when outcome=blocked: what stopped you and what the operator must do.',
           properties: {
-            item: {
-              type: ['string', 'null'],
-              pattern: ITEM_ID_PATTERN.source,
-              description: 'The ROADMAP item id you could not finish, e.g. "151a". null means a run-wide hold.',
-            },
             question: { type: 'string', description: 'What the operator must answer or fix.' },
             reason_code: { type: 'string', description: 'Short code for the reason, e.g. toolchain, auth, ci_divergence, no_root.' },
             options: {
@@ -211,7 +205,7 @@ const MCP_TOOLS: McpToolDefinition[] = [
               description: 'Optional kind of help needed.',
             },
           },
-          required: ['item'],
+          required: ['question'],
         },
         pr_url: { type: 'string', description: 'Optional: the PR URL if you opened a pull request' },
       },

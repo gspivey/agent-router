@@ -21,7 +21,7 @@ import type { ACPClient, ACPNotification } from '../../src/acp.js';
 const PROBE_MS = PROMPT_RESEND_TIMEOUT_MINUTES * 60_000;
 const INACTIVITY_MS = 10 * 60_000;
 const ROUTER_RESUME_PROMPT =
-  'The daemon restarted while you were working. Check `git status` in your worktree and continue the current item.';
+  'The daemon restarted while you were working. Check `git status` in your worktree and continue where you left off.';
 
 let rootDir: string;
 let sf: SessionFiles;
