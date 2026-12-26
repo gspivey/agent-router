@@ -16,8 +16,6 @@ import type { GitHubClient } from '../../src/github.js';
 import type { Logger } from '../../src/log.js';
 import type { AgentRouterConfig } from '../../src/config.js';
 import { BLOCKED_STATUS } from '../../src/session-files.js';
-import type { SessionMeta } from '../../src/session-files.js';
-import { makeSessionFilesStub } from './support/session-files-stub.js';
 
 // ---------------------------------------------------------------------------
 // Stubs
@@ -131,7 +129,6 @@ describe('startRun', () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
@@ -152,7 +149,6 @@ describe('startRun', () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
@@ -171,7 +167,6 @@ describe('startRun', () => {
 
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
@@ -192,7 +187,6 @@ describe('startRun', () => {
     const github = makeGitHub('### 151a.\n- [x] Done\n### 151b.\n- [ ] Next\n');
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
@@ -207,7 +201,6 @@ describe('startRun', () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub('### 151a.\n- [ ] Work\n'),
       log: makeLogger(),
@@ -221,7 +214,6 @@ describe('startRun', () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(new Error('network down')),
       log: makeLogger(),
@@ -238,7 +230,6 @@ describe('startRun', () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub('### 151a.\n- [x] Done\n'),
       log: makeLogger(),
@@ -256,7 +247,6 @@ describe('startRun', () => {
     const log = makeLogger();
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub('- [ ] Loose task\n### 151a.\n- [ ] Named task\n'),
       log,
@@ -288,7 +278,6 @@ describe('notifySessionEnded', () => {
     });
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
@@ -315,7 +304,6 @@ describe('notifySessionEnded', () => {
     const notify = vi.fn();
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
@@ -338,7 +326,6 @@ describe('notifySessionEnded', () => {
     const notify = vi.fn();
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
@@ -359,7 +346,6 @@ describe('notifySessionEnded', () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
@@ -376,7 +362,6 @@ describe('notifySessionEnded', () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
@@ -390,7 +375,6 @@ describe('notifySessionEnded', () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
@@ -411,7 +395,6 @@ describe('notifySessionEnded', () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
@@ -437,7 +420,6 @@ describe('requestStop', () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
@@ -456,7 +438,6 @@ describe('requestStop', () => {
     const github = makeGitHub('### 1.\n- [x] Task A\n### 2.\n- [ ] Task B\n');
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
@@ -484,7 +465,6 @@ describe('requestStop', () => {
   it('throws for unknown repo', () => {
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: makeSessionMgr() as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
@@ -496,7 +476,6 @@ describe('requestStop', () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
@@ -534,7 +513,6 @@ describe('_continueRun internal stop conditions', () => {
 
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
@@ -564,7 +542,6 @@ describe('_continueRun internal stop conditions', () => {
 
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
@@ -594,7 +571,6 @@ describe('_continueRun internal stop conditions', () => {
 
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
@@ -622,7 +598,6 @@ describe('_continueRun internal stop conditions', () => {
 
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
@@ -646,7 +621,6 @@ describe('_continueRun internal stop conditions', () => {
 
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
@@ -674,7 +648,6 @@ describe('_continueRun internal stop conditions', () => {
 
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
@@ -709,7 +682,6 @@ describe('listRuns', () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
@@ -740,7 +712,6 @@ describe('listRuns', () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log: makeLogger(),
@@ -768,7 +739,6 @@ describe('shutdown', () => {
     const github = makeGitHub('### 1.\n- [x] Task A\n### 2.\n- [ ] Task B\n');
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
@@ -802,7 +772,6 @@ describe('shutdown', () => {
 
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
@@ -841,7 +810,6 @@ describe('shutdown', () => {
     const github = makeGitHub('### 1.\n- [x] Task A\n### 2.\n- [ ] Task B\n');
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
@@ -873,7 +841,6 @@ describe('shutdown', () => {
     });
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github,
       log: makeLogger(),
@@ -924,7 +891,6 @@ describe('timeout retry', () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github: opts.github ?? makeGitHub(),
       log: makeLogger(),
@@ -1037,7 +1003,6 @@ describe('P2.67b: run trigger and current config', () => {
     const log = makeLogger();
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: makeSessionMgr() as unknown as SessionManager,
       github: makeGitHub(),
       log,
@@ -1053,7 +1018,6 @@ describe('P2.67b: run trigger and current config', () => {
     const mgr = makeSessionMgr();
     const runner = createContinuousRunner({
       getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: mgr as unknown as SessionManager,
       github: makeGitHub(),
       log,
@@ -1073,7 +1037,6 @@ describe('P2.67b: run trigger and current config', () => {
     const github = makeGitHub('### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n');
     const runner = createContinuousRunner({
       getConfig: () => current,
-      sessionFiles: makeSessionFilesStub(),
       sessionMgr: makeSessionMgr() as unknown as SessionManager,
       github,
       log: makeLogger(),
@@ -1087,124 +1050,3 @@ describe('P2.67b: run trigger and current config', () => {
     expect(github.getFileContents).toHaveBeenCalledWith('myorg', 'myrepo', 'docs/ROADMAP.md', 'main');
   });
 });
-
-// ---------------------------------------------------------------------------
-// Held items (papercuts W2 task 14.1, design C14)
-// ---------------------------------------------------------------------------
-
-const HELD_ROADMAP = '### 151a. First\n- [ ] Task A\n### 151b. Second\n- [ ] Task B\n';
-const ONE_ITEM_ROADMAP = '### 151a. First\n- [ ] Task A\n';
-
-/** A blocked session on `repo`. With `item` it holds that item; without, it is a run-wide hold. */
-function blockedSession(sessionId: string, createdAt: number, item?: string): SessionMeta {
-  const meta: SessionMeta = {
-    session_id: sessionId,
-    original_prompt: '',
-    repo: 'myorg/myrepo',
-    status: BLOCKED_STATUS,
-    created_at: createdAt,
-    completed_at: createdAt,
-    prs: [],
-    blocked: item === undefined ? {} : { item },
-  };
-  if (item !== undefined) meta.item = item;
-  return meta;
-}
-
-describe('held items', () => {
-  it('testRunnerSkipsHeldItemAndListsSkipList: picks the next open item and lists the held one', async () => {
-    const mgr = makeSessionMgr();
-    const runner = createContinuousRunner({
-      getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub([blockedSession('151a-old', 100, '151a')]),
-      sessionMgr: mgr as unknown as SessionManager,
-      github: makeGitHub(HELD_ROADMAP),
-      log: makeLogger(),
-    });
-    await runner.startRun({ ...CRON_ENTRY, promptFile }, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
-
-    expect(mgr.createSessionCalls).toHaveLength(1);
-    expect(mgr.createSessionCalls[0]!.item).toBe('151b');
-    expect(mgr.createSessionCalls[0]!.prompt).toContain('Held items (skip these): 151a.');
-  });
-
-  it('testStartRunStopsAllHeld: every open item held stops the run with all_held', async () => {
-    const mgr = makeSessionMgr();
-    const runner = createContinuousRunner({
-      getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub([blockedSession('151a-old', 100, '151a')]),
-      sessionMgr: mgr as unknown as SessionManager,
-      github: makeGitHub(ONE_ITEM_ROADMAP),
-      log: makeLogger(),
-    });
-    await runner.startRun({ ...CRON_ENTRY, promptFile }, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
-
-    expect(mgr.createSessionCalls).toHaveLength(0);
-    const state = runner.getRunState('myorg/myrepo');
-    expect(state!.status).toBe('stopped');
-    expect(state!.stop_reason).toBe('all_held');
-  });
-
-  it('testStartRunStopsRunHeld: a run-wide hold stops the run with run_held before any pick', async () => {
-    const mgr = makeSessionMgr();
-    const runner = createContinuousRunner({
-      getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub([blockedSession('run-wide', 100)]),
-      sessionMgr: mgr as unknown as SessionManager,
-      github: makeGitHub(HELD_ROADMAP),
-      log: makeLogger(),
-    });
-    await runner.startRun({ ...CRON_ENTRY, promptFile }, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
-
-    expect(mgr.createSessionCalls).toHaveLength(0);
-    const state = runner.getRunState('myorg/myrepo');
-    expect(state!.status).toBe('stopped');
-    expect(state!.stop_reason).toBe('run_held');
-  });
-
-  it('testRunnerStopsAllHeld: a continuation that finds every open item held stops with all_held', async () => {
-    const mgr = makeSessionMgr();
-    const sessions: SessionMeta[] = [];
-    const runner = createContinuousRunner({
-      getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(sessions),
-      sessionMgr: mgr as unknown as SessionManager,
-      github: makeGitHub(ONE_ITEM_ROADMAP),
-      log: makeLogger(),
-    });
-    await runner.startRun({ ...CRON_ENTRY, promptFile }, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
-    expect(mgr.createSessionCalls).toHaveLength(1);
-
-    // 151a is blocked on disk while the run waits; a timeout end takes the retry path, which skips the no-progress check
-    sessions.push(blockedSession('151a-blocked', 200, '151a'));
-    runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'timeout_inactivity');
-    await vi.runAllTimersAsync();
-
-    expect(mgr.createSessionCalls).toHaveLength(1);
-    const state = runner.getRunState('myorg/myrepo');
-    expect(state!.stop_reason).toBe('all_held');
-  });
-
-  it('testRunnerStopsRunHeld: a continuation that finds a run-wide hold stops with run_held', async () => {
-    const mgr = makeSessionMgr();
-    const sessions: SessionMeta[] = [];
-    const runner = createContinuousRunner({
-      getConfig: () => makeConfig(),
-      sessionFiles: makeSessionFilesStub(sessions),
-      sessionMgr: mgr as unknown as SessionManager,
-      github: makeGitHub(HELD_ROADMAP),
-      log: makeLogger(),
-    });
-    await runner.startRun({ ...CRON_ENTRY, promptFile }, { owner: 'myorg', name: 'myrepo', baseBranch: 'development' }, 'cron');
-    expect(mgr.createSessionCalls).toHaveLength(1);
-
-    sessions.push(blockedSession('run-wide', 200));
-    runner.notifySessionEnded('sess-1', 'myorg/myrepo', 'timeout_inactivity');
-    await vi.runAllTimersAsync();
-
-    expect(mgr.createSessionCalls).toHaveLength(1);
-    const state = runner.getRunState('myorg/myrepo');
-    expect(state!.stop_reason).toBe('run_held');
-  });
-});
-

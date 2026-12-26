@@ -117,7 +117,6 @@ describe('P2.67a: continuous run retries a timed-out session', () => {
 
     runner = createContinuousRunner({
       getConfig: () => config,
-      sessionFiles: sf,
       sessionMgr: mgr,
       github,
       log,

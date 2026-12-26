@@ -134,7 +134,6 @@ describe('daemon shutdown aborts a session that is still starting (Tier 2, task 
     const config = { minFreeDiskGb: 0, repos: [{ owner: OWNER, name: REPO_NAME, continuous: true, baseBranch: 'development' }] } as unknown as AgentRouterConfig;
     runner = createContinuousRunner({
       getConfig: () => config,
-      sessionFiles: sf,
       sessionMgr: mgr,
       github: staticRoadmapGitHub('### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n'),
       log,

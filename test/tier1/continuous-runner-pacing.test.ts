@@ -15,7 +15,6 @@ import type { SessionManager, SessionHandle } from '../../src/session-mgr.js';
 import type { GitHubClient } from '../../src/github.js';
 import type { Logger } from '../../src/log.js';
 import type { AgentRouterConfig, RepoConfig } from '../../src/config.js';
-import { makeSessionFilesStub } from './support/session-files-stub.js';
 
 const MIN = 60_000;
 const REPO_KEY = 'myorg/myrepo';
@@ -91,7 +90,6 @@ function build(config: AgentRouterConfig, log: Logger = makeLogger(), github: Gi
   const mgr = makeSessionMgr();
   const runner = createContinuousRunner({
     getConfig: () => config,
-    sessionFiles: makeSessionFilesStub(),
     sessionMgr: mgr,
     github,
     log,
