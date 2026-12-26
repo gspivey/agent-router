@@ -84,7 +84,7 @@ describe('report_outcome sink through the session manager (papercuts W2 task 3.1
       outcome: 'blocked',
       reason_code: null,
       reason: null,
-      blocked: { item: '151a', question: 'Which token?', reason_code: 'credential', options: ['A', 'B'] },
+      blocked: { question: 'Which token?', reason_code: 'credential', options: ['A', 'B'] },
       pr_url: null,
     });
 
@@ -94,7 +94,6 @@ describe('report_outcome sink through the session manager (papercuts W2 task 3.1
     const meta = sf.readMeta(sessionId);
     expect(meta.termination_reason).toBe('blocked');
     expect(meta.blocked).toEqual({
-      item: '151a',
       question: 'Which token?',
       reason_code: 'credential',
       options: ['A', 'B'],
@@ -123,7 +122,7 @@ describe('report_outcome sink through the session manager (papercuts W2 task 3.1
     expect(ended).toEqual([]);
   });
 
-  it('a blocked report with a bad item is refused and the session stays active', async () => {
+  it('a blocked report with a bad needs value is refused and the session stays active', async () => {
     const handle = await mgr.createSession('Work on ROADMAP item 151a.');
     const sessionId = handle.sessionId;
 
@@ -132,7 +131,7 @@ describe('report_outcome sink through the session manager (papercuts W2 task 3.1
       outcome: 'blocked',
       reason_code: null,
       reason: null,
-      blocked: { item: '151A', question: 'Which token?' },
+      blocked: { needs: 'coffee', question: 'Which token?' },
       pr_url: null,
     });
 

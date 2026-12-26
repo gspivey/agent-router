@@ -198,12 +198,11 @@ PR, or continue working in the same session.
 
 ### When you cannot finish the item
 
-When you cannot finish the selected ROADMAP item, for any reason in §8 (toolchain, authorization,
+When you cannot finish your selected task, for any reason in §8 (toolchain, authorization,
 CI divergence, no root) or any other blocker, call the `report_outcome` tool with:
 
 - `outcome`: `blocked`
-- `blocked.item`: the ROADMAP item id you were working on, e.g. `"151a"`
-- `blocked.question`: what the operator must answer or fix before the item can continue
+- `blocked.question`: what the operator must answer or fix
 - `blocked.reason_code`: a short code for the reason, e.g. `toolchain`, `auth`, `ci_divergence`, `no_root`
 - `blocked.options`: optional; the choices you offer the operator, when you have any
 - `blocked.needs`: optional; one of `credential`, `decision`, `access`, `other`

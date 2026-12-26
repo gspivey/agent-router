@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import type { Logger } from './log.js';
 import type { BlockedNeeds } from './task-types.js';
 
-/** Session status and termination reason for a session that cannot finish its item. */
+/** Session status and termination reason for a session that cannot finish its work. */
 export const BLOCKED_STATUS = 'blocked' as const;
 /** Entries kept from `blocked.options`. */
 export const BLOCKED_OPTIONS_MAX_COUNT = 10;
@@ -12,20 +12,14 @@ export const BLOCKED_OPTIONS_MAX_COUNT = 10;
 export const BLOCKED_OPTION_MAX_LENGTH = 200;
 /** Runtime list behind the `BlockedNeeds` type; `parseBlockedReport` and the MCP enum both use it. */
 export const BLOCKED_NEEDS_VALUES = ['credential', 'decision', 'access', 'other'] as const satisfies readonly BlockedNeeds[];
-/** An item id: digits with an optional lowercase letter, such as `152` or `151a`. */
-export const ITEM_ID_PATTERN = /^\d+[a-z]?$/;
-
 /** The `blocked` object stored in `meta.json` for a blocked session. */
 export interface BlockedMeta {
-  item?: string;
   reason_code?: string;
   question?: string;
   /** Short choices the person picks between. */
   options?: string[];
   /** Kind of help needed. */
   needs?: BlockedNeeds;
-  /** Unix seconds; set by unhold. */
-  released_at?: number;
 }
 
 export interface StreamEntry {
@@ -149,33 +143,16 @@ function cutToCharacters(value: string, max: number): string {
  * Validate the `blocked` argument of a `report_outcome` call.
  *
  * Returns the stored BlockedMeta, or `null` when the report must be rejected. A `null` or
- * `undefined` report yields `{}` (a run-wide hold once stored). A numeric `item` is read as its
- * decimal string; an `item` that is present and not a valid id rejects the whole report.
+ * `undefined` report yields `{}`. Unknown keys are ignored.
  * Empty `question`/`reason_code` and `null` `options`/`needs` are left out. Empty options are
  * dropped before the BLOCKED_OPTIONS_MAX_COUNT cap, and each kept option is cut to
- * BLOCKED_OPTION_MAX_LENGTH characters. `released_at` is never set here.
+ * BLOCKED_OPTION_MAX_LENGTH characters.
  */
 export function parseBlockedReport(blocked: unknown): BlockedMeta | null {
   if (blocked === undefined || blocked === null) return {};
   if (!isPlainObject(blocked)) return null;
 
   const out: BlockedMeta = {};
-
-  const rawItem = blocked['item'];
-  if (rawItem !== undefined && rawItem !== null) {
-    let item: string | undefined;
-    if (typeof rawItem === 'number') {
-      item = String(rawItem);
-    } else if (typeof rawItem === 'string') {
-      item = rawItem.length === 0 ? undefined : rawItem;
-    } else {
-      return null;
-    }
-    if (item !== undefined) {
-      if (!ITEM_ID_PATTERN.test(item)) return null;
-      out.item = item;
-    }
-  }
 
   const question = nonEmptyString(blocked['question']);
   if (question !== undefined) out.question = question;

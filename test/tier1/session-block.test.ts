@@ -15,7 +15,6 @@ import { createLogger } from '../../src/log.js';
 import type { ACPClient, ACPNotification } from '../../src/acp.js';
 
 const BLOCKED: BlockedMeta = {
-  item: '151a',
   reason_code: 'credential',
   question: 'Which token should I use?',
   options: ['token A', 'token B'],

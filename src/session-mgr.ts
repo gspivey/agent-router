@@ -592,7 +592,7 @@ async function isPRGreen(
 }
 
 /** Prompt injected at the inactivity fire when every registered PR is green (papercuts W1 task 14.1). */
-export const GREEN_PR_PROMPT_TEXT = 'PR checks are green. Tick the ROADMAP item and merge.';
+export const GREEN_PR_PROMPT_TEXT = 'PR checks are green. Finish the remaining steps in your instructions, then merge.';
 
 /**
  * Whether a session is in green state (papercuts W1 tasks 13.1 and 13.2, Requirement 4.1, 4.4).
@@ -1070,7 +1070,7 @@ export function createSessionManager(deps: {
 
   /** Prompt injected after a successful resume of a shutdown-marked session. */
   const ROUTER_RESUME_PROMPT =
-    'The daemon restarted while you were working. Check `git status` in your worktree and continue the current item.';
+    'The daemon restarted while you were working. Check `git status` in your worktree and continue where you left off.';
 
   /** End a session that cannot be resumed on startup as `abandoned/terminated_by_restart`. */
   function abandonOnRestart(sessionId: string): void {
@@ -2721,7 +2721,6 @@ export function createSessionManager(deps: {
 
       log.info('Session blocked, starting grace period', {
         sessionId,
-        item: blocked.item,
         reasonCode: blocked.reason_code,
         gracePeriodSeconds: timeout.gracePeriodAfterMergeSeconds,
       });

@@ -19,7 +19,6 @@ const __dirname = path.dirname(url.fileURLToPath(import.meta.url));
 const SIMPLE_ECHO_SCENARIO = path.resolve(__dirname, '../scenarios/simple-echo.json');
 
 const BLOCKED: BlockedMeta = {
-  item: '151a',
   reason_code: 'credential',
   question: 'Which token should I use?',
   options: ['token A', 'token B'],

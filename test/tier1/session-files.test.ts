@@ -699,12 +699,12 @@ describe('blocked status (ROADMAP 187, task 1.1)', () => {
       status: 'blocked',
       termination_reason: 'blocked',
       completed_at: 1_800_000_000,
-      blocked: { item: '151a', question: 'Need a token?', reason_code: 'credential' },
+      blocked: { question: 'Need a token?', reason_code: 'credential' },
     });
     const meta = sf.readMeta('blk-001');
     expect(meta.status).toBe('blocked');
     expect(meta.termination_reason).toBe('blocked');
-    expect(meta.blocked).toEqual({ item: '151a', question: 'Need a token?', reason_code: 'credential' });
+    expect(meta.blocked).toEqual({ question: 'Need a token?', reason_code: 'credential' });
   });
 
   it('a blocked session refuses further non-reaper updateMeta patches', () => {
@@ -712,20 +712,30 @@ describe('blocked status (ROADMAP 187, task 1.1)', () => {
     sf.updateMeta('blk-002', { status: 'blocked', termination_reason: 'blocked', completed_at: 1 });
     expect(() => sf.updateMeta('blk-002', { status: 'completed' })).toThrow(/status is 'blocked'/);
   });
+
+  it('testReadMetaAcceptsLegacyBlockedItemAndReleasedAt', () => {
+    const sessId = 'blk-legacy';
+    sf.createSession(sessId, 'Work');
+    const metaPath = path.join(tmpDir, 'sessions', sessId, 'meta.json');
+    const current = sf.readMeta(sessId);
+    const legacy: Record<string, unknown> = { ...current, status: 'blocked', termination_reason: 'blocked', completed_at: 1, blocked: { item: '151a', question: 'q', released_at: 1800000000 } };
+    fs.writeFileSync(metaPath, JSON.stringify(legacy));
+    const loaded = sf.readMeta(sessId);
+    expect(loaded.status).toBe('blocked');
+    expect(loaded.blocked?.question).toBe('q');
+  });
 });
 
 describe('parseBlockedReport (ROADMAP 187, task 1.2)', () => {
   it('testParseBlockedReportKeepsFields', () => {
     expect(
       parseBlockedReport({
-        item: '151a',
         question: 'Which way?',
         reason_code: 'decision',
         options: ['A', 'B'],
         needs: 'decision',
       })
     ).toEqual({
-      item: '151a',
       question: 'Which way?',
       reason_code: 'decision',
       options: ['A', 'B'],
@@ -733,29 +743,14 @@ describe('parseBlockedReport (ROADMAP 187, task 1.2)', () => {
     });
   });
 
-  it('testParseBlockedReportWithoutItem', () => {
-    expect(parseBlockedReport({ question: 'q', item: '' })).toEqual({ question: 'q' });
-    expect(parseBlockedReport({ question: 'q' })).toEqual({ question: 'q' });
-  });
-
-  it('testParseBlockedReportNullItemIsAbsent', () => {
-    expect(parseBlockedReport({ item: null, question: 'q' })).toEqual({ question: 'q' });
-  });
-
   it('testParseBlockedReportUndefinedIsRunWide', () => {
     expect(parseBlockedReport(undefined)).toEqual({});
     expect(parseBlockedReport(null)).toEqual({});
   });
 
-  it('testParseBlockedReportAcceptsNumberItem', () => {
-    expect(parseBlockedReport({ item: 152 })).toEqual({ item: '152' });
-  });
-
-  it('testParseBlockedReportRejectsBadItem', () => {
-    expect(parseBlockedReport({ item: 'item 151a' })).toBeNull();
-    expect(parseBlockedReport({ item: '151A' })).toBeNull();
-    expect(parseBlockedReport({ item: true })).toBeNull();
-    expect(parseBlockedReport({ item: 1.5 })).toBeNull();
+  it('testParseBlockedReportIgnoresItemKey', () => {
+    expect(parseBlockedReport({ item: '151a', question: 'q' })).toEqual({ question: 'q' });
+    expect(parseBlockedReport({ item: 'not an id', released_at: 5 })).toEqual({});
   });
 
   it('testParseBlockedReportAcceptsChoiceOptions', () => {
@@ -793,7 +788,7 @@ describe('parseBlockedReport (ROADMAP 187, task 1.2)', () => {
   });
 
   it('testParseBlockedReportWithoutOptionsOrNeeds', () => {
-    expect(parseBlockedReport({ item: '152', reason_code: 'ci' })).toEqual({ item: '152', reason_code: 'ci' });
+    expect(parseBlockedReport({ reason_code: 'ci' })).toEqual({ reason_code: 'ci' });
     expect(parseBlockedReport({})).toEqual({});
   });
 
@@ -802,12 +797,8 @@ describe('parseBlockedReport (ROADMAP 187, task 1.2)', () => {
   });
 
   it('testPropertyParseBlockedReport (100 runs)', () => {
-    const idArb = fc
-      .tuple(fc.integer({ min: 1, max: 99999 }), fc.option(fc.constantFrom(...'abcdefghijklmnopqrstuvwxyz'), { nil: undefined }))
-      .map(([n, letter]) => `${n}${letter ?? ''}`);
     const nonEmpty = fc.string({ minLength: 1, maxLength: 80 });
     const reportArb = fc.record({
-      item: fc.option(idArb, { nil: undefined }),
       question: fc.option(nonEmpty, { nil: undefined }),
       reason_code: fc.option(nonEmpty, { nil: undefined }),
       needs: fc.option(fc.constantFrom(...BLOCKED_NEEDS_VALUES), { nil: undefined }),
@@ -819,11 +810,9 @@ describe('parseBlockedReport (ROADMAP 187, task 1.2)', () => {
         const parsed = parseBlockedReport(report);
         expect(parsed).not.toBeNull();
         if (parsed === null) return;
-        expect(parsed.item).toBe(report.item);
         expect(parsed.question).toBe(report.question);
         expect(parsed.reason_code).toBe(report.reason_code);
         expect(parsed.needs).toBe(report.needs);
-        expect(parsed.released_at).toBeUndefined();
 
         const expectedOptions = (report.options ?? [])
           .filter((o) => o.length > 0)
@@ -838,14 +827,10 @@ describe('parseBlockedReport (ROADMAP 187, task 1.2)', () => {
       { numRuns: 100 }
     );
 
-    // Rejection clauses: a non-string option, a bad needs value, or a malformed non-empty item.
-    fc.assert(
-      fc.property(idArb, fc.integer(), (id, n) => {
-        expect(parseBlockedReport({ item: id, options: ['ok', n] })).toBeNull();
-        expect(parseBlockedReport({ item: id, needs: 'not-a-need' })).toBeNull();
-        expect(parseBlockedReport({ item: `${id} extra` })).toBeNull();
-      }),
-      { numRuns: 100 }
-    );
+    // Rejection clauses: a non-string option or a bad needs value.
+    fc.assert(fc.property(fc.integer(), (n) => {
+      expect(parseBlockedReport({ options: ['ok', n] })).toBeNull();
+      expect(parseBlockedReport({ needs: 'not-a-need' })).toBeNull();
+    }), { numRuns: 100 });
   });
 });
