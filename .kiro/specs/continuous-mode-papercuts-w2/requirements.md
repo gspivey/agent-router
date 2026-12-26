@@ -1,5 +1,7 @@
 # Requirements Document: Continuous mode papercuts W2
 
+> **Amended by T-007 PR-1:** the item meta and selection, hold derivation, unhold, runner and one-shot holds, blocked end in the runner and blocked-hold prune warnings (PRs #273–#282) were reverted before deployment. The blocked status, outcome sink and the other requirements stay.
+
 ## Introduction
 
 This specification covers five capabilities of the agent-router daemon, shipped as seventeen pull requests (one ROADMAP item each) in the order of `tasks.md`: a structured `blocked` session outcome wired to `report_outcome` (four pull requests), a check-watchdog fallback when check-runs is forbidden (two pull requests), a check-watchdog nudge when CI never starts, daemon-side ROADMAP item selection (four pull requests: the parser, the item meta and prompt, runner selection and one-shot selection), and held items with the `unhold` command (six pull requests: hold derivation, the `unhold` operation, hold-aware runner picking, blocked-end handling in the runner, one-shot holds and the prune warnings). Operators use them to keep the continuous queue moving when a session cannot finish its item, when GitHub hides check results, and when CI never starts.
