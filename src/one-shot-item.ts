@@ -8,23 +8,17 @@
 import type { GitHubClient } from './github.js';
 import type { Logger } from './log.js';
 import type { SessionManager } from './session-mgr.js';
-import type { SessionMeta } from './session-files.js';
-import { deriveHolds } from './holds.js';
 import { composeCronPrompt } from './prompt.js';
 import { parseRoadmap, pickFirstOpenItem, unnamedOpenTasks } from './roadmap.js';
 
 export type OneShotPick =
   | { kind: 'picked'; item: string; held: string[] }
   | { kind: 'none' }
-  | { kind: 'all_held' }
-  | { kind: 'run_held' }
   | { kind: 'fetch_failed'; error: string };
 
 /**
- * Fetch the ROADMAP for `repo` and pick its first open item that is not held (design C12, C13).
- * A run-wide hold of the repo gives `run_held` before any fetch. A thrown fetch error gives
- * `fetch_failed`; every open task without an item heading is logged at warn level first. When
- * every open item is held the result is `all_held`; `picked` lists the held ids, sorted.
+ * Fetch the ROADMAP for `repo` and pick its first open item. A thrown fetch error gives
+ * `fetch_failed`; every open task without an item heading is logged at warn level first.
  */
 export async function pickOneShotItem(deps: {
   github: Pick<GitHubClient, 'getFileContents'>;
@@ -32,17 +26,11 @@ export async function pickOneShotItem(deps: {
   repo: string;
   roadmapPath?: string | undefined;
   baseBranch?: string | undefined;
-  sessions?: readonly SessionMeta[] | undefined;
 }): Promise<OneShotPick> {
   const { github, log, repo } = deps;
   const [owner = '', name = ''] = repo.split('/');
   const roadmapPath = deps.roadmapPath ?? 'ROADMAP.md';
   const baseBranch = deps.baseBranch ?? 'development';
-
-  const holds = deriveHolds(deps.sessions ?? [], repo);
-  if (holds.runHeld) {
-    return { kind: 'run_held' };
-  }
 
   let roadmapContent: string;
   try {
@@ -62,12 +50,11 @@ export async function pickOneShotItem(deps: {
     });
   }
 
-  const next = pickFirstOpenItem(tasks, holds.items);
+  const next = pickFirstOpenItem(tasks);
   if (next === null) {
-    const someOpenItemHeld = tasks.some((t) => !t.checked && t.item !== undefined);
-    return someOpenItemHeld ? { kind: 'all_held' } : { kind: 'none' };
+    return { kind: 'none' };
   }
-  return { kind: 'picked', item: next.item, held: [...holds.items].sort() };
+  return { kind: 'picked', item: next.item, held: [] };
 }
 
 /**
@@ -84,7 +71,6 @@ export async function fireOneShotCron(deps: {
   markFired: () => void;
   roadmapPath?: string | undefined;
   baseBranch?: string | undefined;
-  sessions?: readonly SessionMeta[] | undefined;
 }): Promise<string | null> {
   const pick = await pickOneShotItem(deps);
   if (pick.kind !== 'picked') {
