@@ -198,7 +198,7 @@ PR, or continue working in the same session.
 
 ### When you cannot finish the item
 
-When you cannot finish your selected task, for any reason in §8 (toolchain, authorization,
+When you cannot finish your task, for any reason in §8 (toolchain, authorization,
 CI divergence, no root) or any other blocker, call the `report_outcome` tool with:
 
 - `outcome`: `blocked`
