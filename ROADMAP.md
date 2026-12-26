@@ -153,7 +153,7 @@ Reverts PRs #273-#282, #284, #285 (12 PRs, ~3,760 lines out, ~155 lines in, 50 f
 the runner and ROADMAP.md as they are. The KEEP set (#250-#272, #283, #286-#288) is untouched.
 
 - Spec: `BACKLOG.md § P2.78`
-- [x] Complete · PR: #PRNUM
+- [x] Complete · PR: #289
 
 ---
 
