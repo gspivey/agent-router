@@ -90,7 +90,7 @@ function buildRunner(): { runner: ContinuousRunner } {
       });
     },
     log,
-    github: staticRoadmapGitHub('### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n'),
+    github: staticRoadmapGitHub('- [ ] Task A\n- [ ] Task B\n'),
     sessionTimeout: {
       inactivityMinutes: 60,
       maxLifetimeMinutes: 60,
@@ -102,16 +102,14 @@ function buildRunner(): { runner: ContinuousRunner } {
   });
 
   const config = {
-    minFreeDiskGb: 0,
     repos: [{ owner: OWNER, name: REPO_NAME, continuous: true, baseBranch: 'development' }],
     pacing: { pacingFilePath: pacingPath, pauseAt5h: 0.9, pauseAt7d: 0.9 },
   } as unknown as AgentRouterConfig;
 
   runner = createContinuousRunner({
     getConfig: () => config,
-    sessionFiles: sf,
     sessionMgr: mgr,
-    github: staticRoadmapGitHub('### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n'),
+    github: staticRoadmapGitHub('- [ ] Task A\n- [ ] Task B\n'),
     log,
   });
   return { runner };

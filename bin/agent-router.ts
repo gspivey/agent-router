@@ -25,13 +25,8 @@ import * as readline from 'node:readline';
 import { selectVisibleSessions, sessionReason, DEFAULT_LS_LIMIT } from '../src/ls-pagination.js';
 import { resolveSessionId } from '../src/session-id.js';
 import { prettyPrint, type StreamEntryLike } from '../src/pretty-print.js';
-import {
-  blockedHoldPrunedWarning,
-  selectSessionsToPrune,
-  type SessionDirEntry,
-} from '../src/prune-sessions.js';
+import { selectSessionsToPrune, type SessionDirEntry } from '../src/prune-sessions.js';
 import { formatContinuousRunLine } from '../src/ls-format.js';
-import { parseUnholdArgs, formatUnholdOutput } from '../src/unhold-cli.js';
 import type { BlockedMeta, SessionMeta } from '../src/session-files.js';
 
 // ---------------------------------------------------------------------------
@@ -951,30 +946,6 @@ async function cmdStartContinuous(args: string[]): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Subcommand: unhold
-// ---------------------------------------------------------------------------
-
-async function cmdUnhold(args: string[]): Promise<void> {
-  const parsed = parseUnholdArgs(args);
-  if ('error' in parsed) {
-    process.stderr.write(`${parsed.error}\n`);
-    process.exit(1);
-  }
-
-  const socketPath = resolveSocketPath();
-  const req: Record<string, unknown> = { op: 'unhold', repo: parsed.repo };
-  if (parsed.item !== undefined) req['item'] = parsed.item;
-  const result = await sendToDaemon(socketPath, req);
-
-  if (result['error'] !== undefined) {
-    process.stderr.write(`Error: ${result['error'] as string}\n`);
-    process.exit(1);
-  }
-
-  process.stdout.write(`${formatUnholdOutput(parsed.repo, result['released'] as number)}\n`);
-}
-
-// ---------------------------------------------------------------------------
 // Subcommand: prune-sessions
 // ---------------------------------------------------------------------------
 
@@ -1151,14 +1122,6 @@ async function cmdPruneSessions(args: string[]): Promise<void> {
 
     try {
       fs.rmSync(sessionDir, { recursive: true, force: true });
-      // `metas` was read before the deletion; a dropped hold is reported, never silent.
-      const holdWarning = blockedHoldPrunedWarning(
-        candidate.sessionId,
-        metas.get(candidate.sessionId),
-      );
-      if (holdWarning !== null) {
-        process.stderr.write(`${holdWarning}\n`);
-      }
       if (verbose) {
         process.stdout.write(
           `Pruned: ${candidate.sessionId} ` +
@@ -1205,7 +1168,6 @@ Commands:
                                            Signal session completion
   stop-continuous --repo <owner/repo>      Stop a continuous run after the current item
   start-continuous --repo <owner/repo>     Start a stopped continuous run (trigger: cli)
-  unhold --repo <owner/repo> [--item <id>] Release a held item (all holds without --item)
   cron [list|pause <name>|resume <name>]   Manage cron schedules
   tokens status [--check]                  Show token health and expiry status
   prune-sessions [--retention-days N] [--dry-run] [--verbose]
@@ -1250,9 +1212,6 @@ async function main(): Promise<void> {
       break;
     case 'start-continuous':
       await cmdStartContinuous(subArgs);
-      break;
-    case 'unhold':
-      await cmdUnhold(subArgs);
       break;
     case 'cron':
       await cmdCron(subArgs);

@@ -20,7 +20,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import * as url from 'node:url';
-import { createSessionManager, type SessionBlocker, type SessionManager } from '../../src/session-mgr.js';
+import { createSessionManager, type SessionManager } from '../../src/session-mgr.js';
 import { createSessionFiles, type SessionFiles } from '../../src/session-files.js';
 import { initDatabase, type Database } from '../../src/db.js';
 import { createLogger, type Logger } from '../../src/log.js';
@@ -95,7 +95,7 @@ function makeFakeGitHub(roadmapSequence: string[]): GitHubClient {
 // ---------------------------------------------------------------------------
 
 interface TestHarness {
-  mgr: SessionManager & SessionBlocker;
+  mgr: SessionManager;
   runner: ContinuousRunner;
 }
 
@@ -126,7 +126,6 @@ function buildHarness(github: GitHubClient): TestHarness {
   });
 
   const config: AgentRouterConfig = {
-    minFreeDiskGb: 0,
     repos: [{
       owner: OWNER,
       name: REPO_NAME,
@@ -137,7 +136,6 @@ function buildHarness(github: GitHubClient): TestHarness {
 
   const runner = createContinuousRunner({
     getConfig: () => config,
-    sessionFiles: sf,
     sessionMgr: mgr,
     github,
     log,
@@ -191,9 +189,9 @@ describe('T2-CONT-1: happy path (two items)', () => {
     // 1: _continueRun after S1 merges: 1 unchecked (S1 ticked its item → progress)
     // 2: _continueRun after S2 merges: 0 unchecked → queue_empty
     const github = makeFakeGitHub([
-      '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n',  // call 0: startRun
-      '### 1.\n- [x] Task A\n### 2.\n- [ ] Task B\n',  // call 1: after S1 (1 unchecked < 2 → progress)
-      '### 1.\n- [x] Task A\n### 2.\n- [x] Task B\n',  // call 2: after S2 (0 unchecked < 1 → queue_empty)
+      '- [ ] Task A\n- [ ] Task B\n',  // call 0: startRun
+      '- [x] Task A\n- [ ] Task B\n',  // call 1: after S1 (1 unchecked < 2 → progress)
+      '- [x] Task A\n- [x] Task B\n',  // call 2: after S2 (0 unchecked < 1 → queue_empty)
     ]);
 
     const { mgr, runner } = buildHarness(github);
@@ -213,8 +211,6 @@ describe('T2-CONT-1: happy path (two items)', () => {
       }
       expect(typeof s1Id).toBe('string');
       expect(s1Id).not.toBeNull();
-      // The daemon picked the first open item and wrote it to the session meta (papercuts W2 task 10.1)
-      expect(sf.readMeta(s1Id!).item).toBe('1');
 
       // Complete S1 with 'merged' (simulates MCP complete_session tool)
       await mgr.completeSession(s1Id!, 'merged');
@@ -266,8 +262,8 @@ describe('T2-CONT-2: item failure stops chain', () => {
     // 0: startRun initial fetch: 2 unchecked
     // 1: _continueRun after S1 merges: 1 unchecked (< 2 → progress, S2 starts)
     const github = makeFakeGitHub([
-      '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n',  // call 0: startRun
-      '### 1.\n- [x] Task A\n### 2.\n- [ ] Task B\n',  // call 1: after S1 (1 unchecked < 2)
+      '- [ ] Task A\n- [ ] Task B\n',  // call 0: startRun
+      '- [x] Task A\n- [ ] Task B\n',  // call 1: after S1 (1 unchecked < 2)
     ]);
 
     const { mgr, runner } = buildHarness(github);
@@ -343,7 +339,7 @@ describe('T2-CONT-3: stop-continuous between items', () => {
     // This is the correct and deterministic test for T2-CONT-3: the requestStop flag is
     // checked synchronously in notifySessionEnded before any setTimeout is queued.
     const github = makeFakeGitHub([
-      '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n',  // call 0: startRun initial fetch
+      '- [ ] Task A\n- [ ] Task B\n',  // call 0: startRun initial fetch
       // No subsequent calls expected: stop happens before _continueRun fetches
     ]);
 
@@ -429,8 +425,8 @@ describe('T2-CONT-6: non-continuous repo unaffected', () => {
 
     // GitHub fake: returns a ROADMAP but should never be called for non-cont repo
     const github = makeFakeGitHub([
-      '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n',
-      '### 1.\n- [x] Task A\n### 2.\n- [ ] Task B\n',
+      '- [ ] Task A\n- [ ] Task B\n',
+      '- [x] Task A\n- [ ] Task B\n',
     ]);
 
     // Build a harness for the non-continuous repo
@@ -459,7 +455,6 @@ describe('T2-CONT-6: non-continuous repo unaffected', () => {
     });
 
     const configNC: AgentRouterConfig = {
-      minFreeDiskGb: 0,
       repos: [{
         owner: NON_CONT_OWNER,
         name: NON_CONT_NAME,
@@ -469,7 +464,6 @@ describe('T2-CONT-6: non-continuous repo unaffected', () => {
 
     const runnerNC = createContinuousRunner({
       getConfig: () => configNC,
-      sessionFiles: sf,
       sessionMgr: mgrNC,
       github,
       log,
@@ -528,7 +522,7 @@ describe('T2-CONT-6: non-continuous repo unaffected', () => {
 describe('T2-CONT-7: ls includes continuous run state', () => {
   it('list_sessions response includes continuous_runs with only REQ-4.2 fields', async () => {
     const github = makeFakeGitHub([
-      '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n',  // startRun initial fetch
+      '- [ ] Task A\n- [ ] Task B\n',  // startRun initial fetch
     ]);
 
     const { mgr, runner } = buildHarness(github);
@@ -583,138 +577,4 @@ describe('T2-CONT-7: ls includes continuous run state', () => {
       await db.shutdown();
     }
   }, 30_000);
-});
-
-// ---------------------------------------------------------------------------
-// Held items (papercuts W2 task 14.1): a blocked item on disk is skipped on the next pick
-// ---------------------------------------------------------------------------
-
-/** Seeds a session on disk that ended `blocked` for `item` (or run-wide when `item` is undefined). */
-function seedBlockedSession(sessionId: string, item: string | undefined): void {
-  sf.createSession(sessionId, 'earlier blocked session');
-  sf.updateMeta(sessionId, {
-    repo: REPO,
-    status: 'blocked',
-    termination_reason: 'blocked',
-    completed_at: Math.floor(Date.now() / 1000),
-    blocked: item === undefined ? {} : { item },
-    ...(item !== undefined ? { item } : {}),
-  });
-}
-
-describe('held items on the continuous path', () => {
-  it('starts the next open item with the held one listed in the prompt', async () => {
-    seedBlockedSession('held-1', '1');
-    const github = makeFakeGitHub(['### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n']);
-    const { mgr, runner } = buildHarness(github);
-
-    try {
-      await runner.startRun({ ...CRON_ENTRY, promptFile }, REPO_CONFIG, 'cron');
-
-      const sessionId = runner.getRunState(REPO)?.current_session_id;
-      expect(sessionId).toBeTruthy();
-      const meta = sf.readMeta(sessionId!);
-      expect(meta.item).toBe('2');
-      expect(meta.original_prompt).toContain('Held items (skip these): 1.');
-    } finally {
-      runner.beginShutdown();
-      await mgr.shutdown();
-      await db.shutdown();
-    }
-  }, 30_000);
-
-  it('stops with all_held and creates no session when every open item is held', async () => {
-    seedBlockedSession('held-1', '1');
-    const github = makeFakeGitHub(['### 1.\n- [ ] Task A\n']);
-    const { mgr, runner } = buildHarness(github);
-
-    try {
-      await runner.startRun({ ...CRON_ENTRY, promptFile }, REPO_CONFIG, 'cron');
-
-      const state = runner.getRunState(REPO);
-      expect(state?.status).toBe('stopped');
-      expect(state?.stop_reason).toBe('all_held');
-      expect(sf.listSessions().filter((m) => m.repo === REPO && m.status === 'active')).toHaveLength(0);
-    } finally {
-      runner.beginShutdown();
-      await mgr.shutdown();
-      await db.shutdown();
-    }
-  }, 30_000);
-});
-
-
-// ---------------------------------------------------------------------------
-// Blocked end in the runner (papercuts W2 task 15.1, design C14): a real blocked end goes through
-// the session manager, the grace period and the runner's notifySessionEnded.
-// ---------------------------------------------------------------------------
-
-describe('blocked end on the continuous path (papercuts W2 task 15.1)', () => {
-  it('a blocked end starts the next open item with the ROADMAP unchanged and no no-progress stop', async () => {
-    const github = makeFakeGitHub(['### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n']);
-    const { mgr, runner } = buildHarness(github);
-
-    try {
-      await runner.startRun({ ...CRON_ENTRY, promptFile }, REPO_CONFIG, 'cron');
-      const s1 = runner.getRunState(REPO)?.current_session_id;
-      expect(s1).toBeTruthy();
-      expect(sf.readMeta(s1!).item).toBe('1');
-
-      // Both items stay unchecked: a no-progress check would stop the run here
-      await mgr.blockSession(s1!, { item: '1', question: 'Which token?', reason_code: 'credential' });
-
-      await waitUntil(() => {
-        const sid = runner.getRunState(REPO)?.current_session_id;
-        return sid !== null && sid !== undefined && sid !== s1;
-      }, 15_000);
-
-      const state = runner.getRunState(REPO);
-      expect(state?.status).toBe('running');
-      expect(state?.stop_reason).toBeUndefined();
-      const s2 = state!.current_session_id!;
-      expect(sf.readMeta(s2).item).toBe('2');
-      expect(sf.readMeta(s2).original_prompt).toContain('Held items (skip these): 1.');
-      expect(sf.readMeta(s1!).status).toBe('blocked');
-    } finally {
-      runner.beginShutdown();
-      await mgr.shutdown();
-      await db.shutdown();
-    }
-  }, 60_000);
-
-  it('a blocked end on an item released by unhold and blocked again stops with repeat_blocked', async () => {
-    // Item 1 blocked earlier and was released by `unhold`; it is older than the session the run starts
-    sf.createSession('released-1', 'earlier blocked session');
-    sf.updateMeta('released-1', {
-      repo: REPO,
-      item: '1',
-      status: 'blocked',
-      termination_reason: 'blocked',
-      created_at: 100,
-      completed_at: 100,
-      blocked: { item: '1', released_at: 150 },
-    });
-    const github = makeFakeGitHub(['### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n']);
-    const { mgr, runner } = buildHarness(github);
-
-    try {
-      await runner.startRun({ ...CRON_ENTRY, promptFile }, REPO_CONFIG, 'cron');
-      const s1 = runner.getRunState(REPO)?.current_session_id;
-      expect(s1).toBeTruthy();
-      expect(sf.readMeta(s1!).item).toBe('1');
-
-      await mgr.blockSession(s1!, { item: '1', question: 'Which token?', reason_code: 'credential' });
-
-      await waitUntil(() => runner.getRunState(REPO)?.status === 'stopped', 15_000);
-
-      const state = runner.getRunState(REPO);
-      expect(state?.stop_reason).toBe('repeat_blocked');
-      expect(state?.consecutive_failures).toBe(0);
-      expect(sf.listSessions().filter((m) => m.repo === REPO && m.status === 'active')).toHaveLength(0);
-    } finally {
-      runner.beginShutdown();
-      await mgr.shutdown();
-      await db.shutdown();
-    }
-  }, 60_000);
 });

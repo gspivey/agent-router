@@ -42,6 +42,7 @@ mini-specs live in [`BACKLOG.md`](BACKLOG.md).
 
 Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, and `tasks.md` in full,
 then implement task 7.1. Depends on items 194 (item ids in `parseRoadmap`), 196 and 197 (wave 2 item selection), whose module it edits.
+Superseded by T-007 (queue removal): it depends on items 194, 196 and 197, which PR-1 reverts. Do not implement.
 
 - Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 7.1
 - [ ] Complete · PR: —
@@ -108,7 +109,53 @@ then implement task 13.1. Depends on item 213 (the `parked_until` meta field); i
 
 ---
 
+### 218. Scrub item and ROADMAP wording from the KEEP set
+
+Read `BACKLOG.md § P2.78` and scrub item/ROADMAP wording from the KEEP set:
+`GREEN_PR_PROMPT_TEXT`, `blocked.item` / `released_at` / `ITEM_ID_PATTERN` in session files,
+`report_outcome` schema, and prompt references. About 10 files, 150 lines. Depends on PR-1
+(item 221).
+
+- Spec: `BACKLOG.md § P2.78`
+- [ ] Complete · PR: —
+
+---
+
+### 219. Generic run loop
+
+Read `BACKLOG.md § P2.78`, write the generic loop spec under `.kiro/specs/generic-run-loop/`,
+then rewrite the runner (~600 to ~350 lines), rebuild the disk gate, apply closed-union renames
+(`item_failed` to `session_not_merged`, `items_completed` to `sessions_merged`), and rewrite
+Tier 1/2 tests (~40 files, 2 sessions). Depends on item 218 and on a merged spec in
+`.kiro/specs/generic-run-loop/`.
+
+- Spec: `BACKLOG.md § P2.78` · `.kiro/specs/generic-run-loop/`
+- [ ] Complete · PR: —
+
+---
+
+### 220. Delete the ROADMAP parser and importer
+
+Read `BACKLOG.md § P2.78` and delete `roadmap.ts`, `roadmap-importer.ts`, config `roadmapPath`
+and `roadmap` blocks, their 4 test files, and update README.md and PRODUCT.md text. About 10
+files, 900 lines net. Depends on item 219 (generic run loop).
+
+- Spec: `BACKLOG.md § P2.78`
+- [ ] Complete · PR: —
+
+---
+
 ## Completed
+
+### 221. Revert never-deployed item/hold logic (PR-1)
+
+Reverts PRs #273-#282, #284, #285 (12 PRs, ~3,760 lines out, ~155 lines in, 50 files), keeping
+the runner and ROADMAP.md as they are. The KEEP set (#250-#272, #283, #286-#288) is untouched.
+
+- Spec: `BACKLOG.md § P2.78`
+- [x] Complete · PR: #289
+
+---
 
 ### 210. Cleanup at the terminate, shutdown and failed-resume end paths
 
@@ -146,7 +193,7 @@ Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, an
 then implement task 3.1. Depends on item 206 (the `disk_low` hold of a continuing run).
 
 - Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 3.1
-- [x] Complete · PR: #285
+- [x] Complete · PR: #285 (reverted in T-007 PR-1)
 
 ---
 
@@ -156,7 +203,7 @@ Read `.kiro/specs/continuous-mode-papercuts-w3/requirements.md`, `design.md`, an
 then implement task 2.1. Depends on item 205 (`checkDiskSpace` and the config field).
 
 - Spec: `.kiro/specs/continuous-mode-papercuts-w3/` · task 2.1
-- [x] Complete · PR: #284
+- [x] Complete · PR: #284 (reverted in T-007 PR-1)
 
 ---
 
@@ -177,7 +224,7 @@ Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, an
 then implement task 17.1. Depends on item 187 (the `blocked` meta); it follows item 202 in build order.
 
 - Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 17.1
-- [x] Complete · PR: #282
+- [x] Complete · PR: #282 (reverted in T-007 PR-1)
 
 ---
 
@@ -187,7 +234,7 @@ Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, an
 then implement task 16.1. Depends on items 197 (one-shot item selection) and 198 (hold derivation).
 
 - Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 16.1
-- [x] Complete · PR: #281
+- [x] Complete · PR: #281 (reverted in T-007 PR-1)
 
 ---
 
@@ -197,7 +244,7 @@ Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, an
 then implement task 15.1. Depends on item 200 (hold-aware runner selection).
 
 - Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 15.1
-- [x] Complete · PR: #280
+- [x] Complete · PR: #280 (reverted in T-007 PR-1)
 
 ---
 
@@ -207,7 +254,7 @@ Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, an
 then implement task 14.1. Depends on items 196 (runner item selection) and 198 (hold derivation).
 
 - Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 14.1
-- [x] Complete · PR: #279
+- [x] Complete · PR: #279 (reverted in T-007 PR-1)
 
 ---
 
@@ -217,7 +264,7 @@ Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, an
 then implement task 13.1. Depends on item 198 (hold derivation and the release writer).
 
 - Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 13.1
-- [x] Complete · PR: #278
+- [x] Complete · PR: #278 (reverted in T-007 PR-1)
 
 ---
 
@@ -227,7 +274,7 @@ Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, an
 then implement tasks 12.1, 12.2. Depends on item 195 (`meta.item`).
 
 - Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · tasks 12.1, 12.2
-- [x] Complete · PR: #277
+- [x] Complete · PR: #277 (reverted in T-007 PR-1)
 
 ---
 
@@ -237,7 +284,7 @@ Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, an
 then implement task 11.1. Depends on item 195 (`meta.item` and the prompt line).
 
 - Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 11.1
-- [x] Complete · PR: #276
+- [x] Complete · PR: #276 (reverted in T-007 PR-1)
 
 ---
 
@@ -247,7 +294,7 @@ Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, an
 then implement task 10.1. Depends on item 195 (`meta.item` and the prompt line).
 
 - Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 10.1
-- [x] Complete · PR: #275
+- [x] Complete · PR: #275 (reverted in T-007 PR-1)
 
 ---
 
@@ -257,7 +304,7 @@ Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, an
 then implement task 9.1. Depends on item 194 (item ids in `parseRoadmap`) and item 189 (the outcome sink).
 
 - Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 9.1
-- [x] Complete · PR: #274
+- [x] Complete · PR: #274 (reverted in T-007 PR-1)
 
 ---
 
@@ -267,7 +314,7 @@ Read `.kiro/specs/continuous-mode-papercuts-w2/requirements.md`, `design.md`, an
 then implement task 8.1. No code dependency on the earlier items; it follows item 193 in build order.
 
 - Spec: `.kiro/specs/continuous-mode-papercuts-w2/` · task 8.1
-- [x] Complete · PR: #273
+- [x] Complete · PR: #273 (reverted in T-007 PR-1)
 
 ---
 

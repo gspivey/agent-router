@@ -100,7 +100,7 @@ function ipcRequest(socketPath: string, req: Record<string, unknown>): Promise<R
 describe('P2.67b: start-continuous over the CLI socket', () => {
   it('starts a run with trigger cli, then refuses a second start while it runs', async () => {
     await kiro.loadScenario(SINGLE_UPDATE_THEN_SILENT);
-    const github = staticRoadmapGitHub('### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n');
+    const github = staticRoadmapGitHub('- [ ] Task A\n- [ ] Task B\n');
 
     mgr = createSessionManager({
       db,
@@ -123,14 +123,12 @@ describe('P2.67b: start-continuous over the CLI socket', () => {
     });
 
     const config = {
-      minFreeDiskGb: 0,
       repos: [{ owner: OWNER, name: REPO_NAME, continuous: true, baseBranch: 'development' }],
       cron: [{ name: 'nightly', schedule: '0 2 * * *', repo: REPO, promptFile: path.join(rootDir, 'prompt.md') }],
     } as unknown as AgentRouterConfig;
 
     runner = createContinuousRunner({
       getConfig: () => config,
-      sessionFiles: sf,
       sessionMgr: mgr,
       github,
       log,

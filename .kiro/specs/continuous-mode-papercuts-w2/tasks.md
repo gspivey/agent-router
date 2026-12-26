@@ -109,8 +109,8 @@ Rules for every task:
     - Depends on: 7.1
     - New names: `combined_status`
     - _Requirements: 3.1, 3.2, 3.3, 3.4_
-- [x] 8. ROADMAP item parser (pull request 8)
-  - [x] 8.1 Read item ids in `parseRoadmap` and add `pickFirstOpenItem` (C9)
+- [ ] 8. ROADMAP item parser (pull request 8)
+  - [ ] 8.1 Read item ids in `parseRoadmap` and add `pickFirstOpenItem` (C9)
     - In `src/roadmap.ts` add `item?: string` to `RoadmapTask`; make `parseRoadmap` track the current item with `/^###\s+(\d+[a-z]?)\.(\s|$)/` (a matching line sets it, any other `###` heading, that is a line matching `/^###\s/` such as `### Notes`, clears it, and no other line changes it; a `####` or deeper heading does not match `/^###\s/`, so it leaves the item in force) and set `item` on each checkbox task to the current item, which leaves it unset before the first `###` heading and under a non-item `###` heading. Add `pickFirstOpenItem(tasks, held?)` returning the first unchecked task that has an `item` not in `held`. Add `unnamedOpenTasks(tasks)` returning the unchecked tasks that have no `item`. Keep `findNextTask` and the `parseRoadmap` return type unchanged.
     - **Property 4: ROADMAP item extraction** - For any ROADMAP content built from `### <id>.` headings with `<id>` matching `[0-9]+[a-z]?`, other `###` heading lines (which clear the current item), `####` heading lines (which do not) and checkbox lines, every checkbox task's `item` equals the id of the nearest preceding `###` heading when that heading is an item heading, and tasks before the first `###` heading or under a non-item `###` heading have no `item`.
     - **Validates: Requirements 4.1, 4.2**
@@ -118,20 +118,20 @@ Rules for every task:
     - New names: `pickFirstOpenItem`, `unnamedOpenTasks`
     - _Requirements: 4.1, 4.2, 4.9_
 - [ ] 9. Item meta, prompt and item mismatch (pull request 9)
-  - [x] 9.1 Write `meta.item` and the prompt line (C10)
+  - [ ] 9.1 Write `meta.item` and the prompt line (C10)
     - In `src/session-files.ts` add `item?: string` to `SessionMeta`. In `src/session-mgr.ts` add the optional fourth parameter `item?: string` to `createSession` (interface and implementation) and write it with its own `updateMeta` call straight after the `repo` update (lines 1194-1196), so `item` is stored even when no `repo` is passed. In `src/prompt.ts` give `composeCronPrompt` the optional third parameter `item?: { id: string; held: readonly string[] }` and, when given, insert a blank line, `Work on ROADMAP item <id>.` and, when `held` is not empty, `Held items (skip these): <ids joined by ", ">.` between the `Repository:` line and the prompt-file content. Without `item` the output must stay byte-identical. Rewrite §2 "Roadmap Selection" of `prompts/agent-router.md` (lines 48-52, which now tell the agent to select the first unchecked entry itself): when the session message contains `Work on ROADMAP item <id>.` the agent MUST implement exactly that item, MUST NOT work on any id named after `Held items (skip these):` and MUST NOT select another entry; only when the message has no such line does it select the first unchecked entry as before. Keep the one-PR-per-session sentence and the `Spec:` line rules of §2 unchanged. This task also lands the sink's `item_mismatch` rejection (C3, Requirement 1.17; see the ordering note in design C3): in `createSessionOutcomeSink` (`src/session-outcome.ts`), reject a blocked report whose `item` differs from `readMeta(sessionId).item` when both are set, log `log.warn` with the reason code `item_mismatch`, and leave the session active, because a session the daemon gave an item must not hold a different one — `deriveHolds` would leave the picked `meta.item` unheld and the runner would pick it again until `repeated_failure` stops the run.
     - Tests: `test/tier1/prompt.test.ts`: `testComposeCronPromptNamesItem`, `testComposeCronPromptListsHeldItems`, `testComposeCronPromptWithoutItemUnchanged`, `testPromptDefersItemChoiceToDaemon` (reads `prompts/agent-router.md` and checks that §2 names `Work on ROADMAP item` and `Held items (skip these)` and no longer says the agent selects the first entry unconditionally). `test/tier1/session-item.test.ts`: `testCreateSessionWritesItem`, `testCreateSessionWithoutItemOmitsField` (set up like `test/tier1/verified-merge-complete.test.ts`). `test/tier1/session-outcome.test.ts`: `testSinkRejectsItemMismatch` (a session with `meta.item` `151b` reports `blocked.item` `151a`: the sink returns `false`, logs `item_mismatch` and does not call `blockSession`; a report with no `item` is unaffected).
     - Creates: `test/tier1/session-item.test.ts`
     - Depends on: 8.1, 3.1
     - _Requirements: 4.3, 4.10, 5.3, 1.17_
 - [ ] 10. Runner item selection (pull request 10)
-  - [x] 10.1 Pick the item in the continuous runner (C11)
+  - [ ] 10.1 Pick the item in the continuous runner (C11)
     - In `src/continuous-runner.ts` replace the only `findNextTask(tasks)` call (in `_continueRun`, line 260) with `pickFirstOpenItem(tasks)` and remove the then-unused `findNextTask` import (line 19). `startRun` has no pick today (it only counts unchecked tasks at line 368), so add a `pickFirstOpenItem(tasks)` call on the tasks it already parses. At both spawn sites pass `composeCronPrompt(promptContent, repo, { id: next.item, held: [] })` and `next.item` as the fourth `createSession` argument, and log each task from `unnamedOpenTasks(tasks)` at warn level before picking. In `startRun` make a failed ROADMAP fetch log and throw before any run state or session exists, and when no open item exists create the run state, call `_stopRun(repo, 'queue_empty')` and return without a session. Rewrite the comment `Run is already stopped with 'item_failed' inside startRun` in `handleCronFire` (`src/index.ts:323`), which becomes false because a failed ROADMAP fetch now throws before any run is recorded. Update the existing fixtures this changes: in `test/tier1/continuous-runner.test.ts` the `makeGitHub` default ROADMAP and every inline ROADMAP string must put each task under a `### <id>.` heading, `makeSessionMgr` must record the fourth `createSession` argument, and any test that expects `startRun` to tolerate a failed initial ROADMAP fetch must expect the throw; in `test/tier2/continuous-mode.test.ts`, `test/tier2/continuous-retry.test.ts`, `test/tier2/continuous-start-cli.test.ts` and `test/tier2/verified-merge-continuous.test.ts` the ROADMAP contents registered with `setFileContents` and `setFileContentsSequence` get the same headings.
     - Tests: `test/tier1/continuous-runner.test.ts`: `testRunnerPassesItemToCreateSession`, `testRunnerPromptNamesItem`, `testStartRunThrowsOnRoadmapFetchFailure`, `testStartRunStopsQueueEmptyWithoutOpenItem`, `testContinuationStopsQueueEmptyWithoutOpenItem`, `testRunnerLogsSkippedTaskWithoutItem`.
     - Depends on: 9.1
     - _Requirements: 4.3, 4.7, 4.8, 4.9_
 - [ ] 11. One-shot item selection (pull request 11)
-  - [x] 11.1 Pick the item on the one-shot cron path (C12)
+  - [ ] 11.1 Pick the item on the one-shot cron path (C12)
     - Create `src/one-shot-item.ts` exporting `OneShotPick` (kinds `picked`, `none`, `fetch_failed`), `pickOneShotItem(deps)` and `fireOneShotCron(deps)` as in design C12, without holds yet; `pickOneShotItem` logs each task from `unnamedOpenTasks` at warn level before picking, and `fireOneShotCron` calls `createSession` and `markFired` only for `picked`. In `src/index.ts` add a `github: GitHubClient` argument to `handleCronFire` (line 256) and to `setupCronJobs` (line 227), pass it at the three call sites (lines 243, 1011, 1129), and replace the one-shot branch body with a call to `fireOneShotCron` (with `repoConfig?.roadmapPath`, `repoConfig?.baseBranch` and `markFired: () => db.setLastFiredAt(cronEntry.name, Math.floor(Date.now() / 1000))`), keeping the existing `try`/`catch` and the `Cron session created` log for a returned session id.
     - Tests: `test/tier1/one-shot-item.test.ts`: `testPickOneShotItemReturnsFirstOpen`, `testPickOneShotItemFetchFailure`, `testPickOneShotItemNoOpenItem`, `testPickOneShotItemDefaultsWithoutRepoConfig`, `testPickOneShotItemLogsSkippedTaskWithoutItem`, `testFireOneShotCronCreatesSessionWithItem`, `testFireOneShotCronSkipsOnFetchFailure` (no `createSession`, no `markFired`), `testFireOneShotCronSkipsWhenNoOpenItem`.
     - Creates: `src/one-shot-item.ts`, `test/tier1/one-shot-item.test.ts`
@@ -139,7 +139,7 @@ Rules for every task:
     - Depends on: 9.1
     - _Requirements: 4.4, 4.5, 4.6, 4.9_
 - [ ] 12. Hold derivation and release writer (pull request 12)
-  - [x] 12.1 Derive holds from session files (C13)
+  - [ ] 12.1 Derive holds from session files (C13)
     - Create `src/holds.ts` exporting `Holds`, `deriveHolds(sessions, repo)` and `isRepeatBlocked(sessions, repo, item)` as in design C13. Both are pure and read no files.
     - **Property 5: Hold derivation** - For any list of sessions and any repo, `deriveHolds` holds an item exactly when the newest session of that repo naming the item has `status` `blocked`, that item in `blocked.item` and no `released_at`; a session with `released_at` set never holds an item, and a session of another repo never holds one.
     - **Validates: Requirements 5.1, 5.2**
@@ -148,14 +148,14 @@ Rules for every task:
     - New names: `Holds`, `deriveHolds`, `isRepeatBlocked`
     - Depends on: 9.1
     - _Requirements: 5.1, 5.2, 5.6_
-  - [x] 12.2 Add `writeBlockedReleasedAt` and `releaseHolds` (C13)
+  - [ ] 12.2 Add `writeBlockedReleasedAt` and `releaseHolds` (C13)
     - Add `writeBlockedReleasedAt(sessionId: string, releasedAt: number): void` through the new exported narrow interface `BlockedReleaseWriter` (not as a member of `SessionFiles`, so no existing `SessionFiles` test double changes; `createSessionFiles` returns `SessionFiles & BlockedReleaseWriter`) implemented in `src/session-files.ts`, modelled on `writeWorktreeReapedAt`: read `meta.json`, throw `Session <id> has no blocked object` when `blocked` is absent, set `blocked.released_at`, write atomically, whatever the session status. Add `releaseHolds(files, repo, item, nowSec)` to `src/holds.ts` as in design C13. `releaseHolds` takes `Pick<SessionFiles, 'listSessions'> & BlockedReleaseWriter`.
     - Tests: `test/tier1/holds.test.ts`: `testReleaseHoldsSingleItem`, `testReleaseHoldsAllIncludingRunWide`, `testReleaseHoldsItemLeavesRunWideHold`. `test/tier1/session-files.test.ts`: `testWriteBlockedReleasedAtOnTerminalSession`, `testWriteBlockedReleasedAtWithoutBlockedThrows`.
     - New names: `writeBlockedReleasedAt`, `BlockedReleaseWriter`, `releaseHolds`
     - Depends on: 12.1
     - _Requirements: 5.10, 5.11_
 - [ ] 13. `unhold` operation and command (pull request 13)
-  - [x] 13.1 Add the `unhold` operation and command (C15)
+  - [ ] 13.1 Add the `unhold` operation and command (C15)
     - Add `'unhold'` to the `CliRequest` op union and an `unhold` handler to the op table in `src/cli-server.ts` as in design C15 (it uses `getConfig`, `sessionFiles`, the new optional `blockedReleaseWriter` dep of `createCliServer` that `src/index.ts` passes, and `releaseHolds`, never the continuous runner). Create `src/unhold-cli.ts` with the pure `parseUnholdArgs` and `formatUnholdOutput` of design C15; `parseUnholdArgs` also checks `--item` against `ITEM_ID_PATTERN` (imported from `src/session-files.ts`) and returns the error text of Requirement 5.16. In `bin/agent-router.ts` add `cmdUnhold(args)`, which calls them, the `unhold` case in the subcommand switch and a help line `unhold --repo <owner/repo> [--item <id>]   Release a held item (all holds without --item)`.
     - Tests: `test/tier1/cli-unhold.test.ts`: `testUnholdReleasesNamedItem`, `testUnholdWithoutItemReleasesAll`, `testUnholdUnknownRepoErrors`, `testUnholdLeavesStoppedRunStopped` (set up like `test/tier1/cli-start-continuous.test.ts`). `test/tier1/unhold-cli.test.ts`: `testParseUnholdArgsRejectsBadRepo` (error text `Error: --repo must be in "owner/name" format, got "<repo>"`, no request built), `testParseUnholdArgsRejectsBadItem` (`--item 151A`), `testParseUnholdArgsAcceptsItem`, `testFormatUnholdOutput` (`Released 2 hold(s) for my-org/my-repo.`).
     - Creates: `src/unhold-cli.ts`, `test/tier1/cli-unhold.test.ts`, `test/tier1/unhold-cli.test.ts`
@@ -163,27 +163,27 @@ Rules for every task:
     - Depends on: 12.2
     - _Requirements: 5.10, 5.11, 5.12, 5.13, 5.14, 5.16_
 - [ ] 14. Runner holds (pull request 14)
-  - [x] 14.1 Make runner item selection hold-aware (C14)
+  - [ ] 14.1 Make runner item selection hold-aware (C14)
     - In `src/continuous-runner.ts` add `'all_held'` and `'run_held'` to `ContinuousRunStopReason` (line 26) and to the warn-level list in `_stopRun`; add the required `sessionFiles: Pick<SessionFiles, 'listSessions' | 'readMeta'>` dep to `ContinuousRunnerDeps` and pass the daemon's `sessionFiles` in `src/index.ts`. In `_continueRun` and `startRun` call `deriveHolds(sessionFiles.listSessions(), repo)` before picking: `runHeld` stops with `run_held`; otherwise call `pickFirstOpenItem(tasks, holds.items)` and pass `held: [...holds.items].sort()` to `composeCronPrompt`; a `null` pick stops with `all_held` when any unchecked task has an `item`, else `queue_empty`. Update the runner test doubles: every `createContinuousRunner` call in `test/tier1/continuous-runner.test.ts`, `test/tier2/continuous-mode.test.ts`, `test/tier2/continuous-retry.test.ts`, `test/tier2/continuous-start-cli.test.ts` and `test/tier2/verified-merge-continuous.test.ts` supplies a `sessionFiles` double or the real one.
     - Tests: `test/tier1/continuous-runner.test.ts`: `testRunnerSkipsHeldItemAndListsSkipList`, `testRunnerStopsAllHeld`, `testRunnerStopsRunHeld`, `testStartRunStopsAllHeld`, `testStartRunStopsRunHeld`. Until task 15.1 lands a blocked end still stops the run with `item_failed` (Requirement 1.11), so this task is green on its own and the existing `testBlockedEndStopsRunWithItemFailed` keeps passing.
     - New names: `all_held`, `run_held`
     - Depends on: 10.1, 12.1
     - _Requirements: 5.2, 5.3, 5.5, 5.8_
 - [ ] 15. Blocked end in the runner (pull request 15)
-  - [x] 15.1 Handle a blocked end in the runner (C14)
+  - [ ] 15.1 Handle a blocked end in the runner (C14)
     - Add `'repeat_blocked'` to `ContinuousRunStopReason` and to the warn-level list in `_stopRun`. In `notifySessionEnded` handle reason `blocked` before the `RETRYABLE_TERMINATIONS` check as described in design C14: read `sessionFiles.readMeta(sessionId).blocked?.item` (a read failure counts as no item); stop with `repeat_blocked` when the item is defined and `isRepeatBlocked(sessionFiles.listSessions(), repo, item)` (from `src/holds.ts`) is `true`, which reads the session files on disk and keeps no run state; otherwise add one to `consecutive_failures`, stop with `repeated_failure` and call `notify` at `REPEATED_FAILURE_LIMIT`, stop with `operator_request` when a stop was requested, else call `_scheduleContinuation(repo, state, 0, false, true)`. Add the `afterBlocked` option to `_scheduleContinuation` and `_continueRun` so the no-progress check is skipped without marking the spawn trigger `retry`. Delete `testBlockedEndStopsRunWithItemFailed` from `test/tier1/continuous-runner.test.ts`, which this behaviour replaces.
     - Tests: `test/tier1/continuous-runner.test.ts`: `testBlockedEndContinuesWithoutNoProgressCheck`, `testBlockedEndStopsRepeatBlocked`, `testBlockedEndsCountTowardRepeatedFailure`, `testBlockedEndAfterOtherEndDoesNotStopRepeatBlocked` (session files: `151a` blocked and released, a timeout end for `151a`, then blocked again: no `repeat_blocked`), `testBlockedEndWithoutItemDoesNotMatchRepeat`.
     - New names: `repeat_blocked`, `afterBlocked`
     - Depends on: 14.1
     - _Requirements: 5.4, 5.6, 5.7_
 - [ ] 16. One-shot holds (pull request 16)
-  - [x] 16.1 Make the one-shot cron path hold-aware (C12)
+  - [ ] 16.1 Make the one-shot cron path hold-aware (C12)
     - In `src/one-shot-item.ts` add the optional `sessions` dep and the `all_held` and `run_held` kinds: call `deriveHolds(sessions ?? [], repo)`, return `run_held` when set, pass `holds.items` to `pickFirstOpenItem`, return `all_held` when the pick is `null` but an unchecked task has an `item`, and return the sorted held ids in `picked`. In `handleCronFire` pass `sessions: sessionFiles.listSessions()` to `fireOneShotCron`; its "any other kind" path already creates no session and does not call `markFired`.
     - Tests: `test/tier1/one-shot-item.test.ts`: `testPickOneShotItemSkipsHeldItem`, `testPickOneShotItemRunHeld`, `testPickOneShotItemAllHeld`.
     - Depends on: 11.1, 12.1
     - _Requirements: 5.2, 5.9_
 - [ ] 17. Blocked-hold prune warnings (pull request 17)
-  - [x] 17.1 Report a dropped hold when the reaper or `prune-sessions` deletes a blocked session (C1)
+  - [ ] 17.1 Report a dropped hold when the reaper or `prune-sessions` deletes a blocked session (C1)
     - In `src/reaper.ts`, read the session's meta before the deletion (after `rmSync` the meta file is gone), and right after the `fs.rmSync` of the session directory succeeds (`src/reaper.ts:399`) log `log.warn('blocked_hold_pruned', { sessionId, item })` when that earlier-read meta status is `'blocked'` with no `blocked.released_at`; `item` is `blocked.item`, or `null` for a run-wide hold; log nothing when `rmSync` throws. In `src/prune-sessions.ts` add the pure `blockedHoldPrunedWarning(sessionId, meta)` returning the warning line, or `null` unless the meta status is `'blocked'` with no `blocked.released_at`; leave `selectSessionsToPrune` and `PruneInput` unchanged. In `cmdPruneSessions` (`bin/agent-router.ts`, which has no `Logger`) write that line, built from the meta read before the deletion, to stderr after each successful `fs.rmSync` of a candidate (around line 1144), never under `--dry-run` and never after a failed `rmSync`.
     - Tests: `test/tier1/reaper.test.ts`: `testReaperLogsBlockedHoldPruned` (logs with the session id and item for a blocked session without `released_at`, nothing for a released one, nothing when `rmSync` throws). `test/tier1/prune-sessions.test.ts`: `testBlockedHoldPrunedWarningForUnreleasedBlockedSession` (names the session id and item, or `null` item for a run-wide hold; `null` for a released, an active and a completed session).
     - New names: `blocked_hold_pruned`, `blockedHoldPrunedWarning`

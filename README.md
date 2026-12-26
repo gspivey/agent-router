@@ -349,9 +349,8 @@ Cron mode lets the daemon spawn agent sessions on a schedule — no incoming web
 
 1. Checks if an active session already exists for that repo. If yes, skips (webhook-triggered sessions take precedence; concurrent sessions on the same repo aren't allowed).
 2. Checks that the last session for this repo ended in a clean state (`completed`). If it ended `failed` or `abandoned`, skips and logs a warning — manual re-trigger required.
-3. Reads the `promptFile` from disk and uses its contents as the session prompt.
-4. For a repo without `continuous: true`, reads the repo's `ROADMAP.md` (on `development`), picks the first open `### <id>.` item, and names it in the prompt (`Work on ROADMAP item <id>.`) and in the session's `meta.item`. If the ROADMAP cannot be fetched or has no open item, skips and logs a warning; the cron stays unfired.
-5. Spawns a new session.
+3. Reads the `promptFile` from disk and uses its contents verbatim as the session prompt.
+4. Spawns a new session.
 
 **Setup:**
 
@@ -421,12 +420,9 @@ agent-router tail <session_id> --raw     # Raw NDJSON stream
 agent-router tail <session_id> --prompts # Follow prompts log
 agent-router stop-continuous --repo <owner/repo>  # Stop a continuous run after current item
 agent-router start-continuous --repo <owner/repo> # Start a stopped continuous run now (trigger: cli)
-agent-router unhold --repo <owner/repo> [--item <id>]  # Release a held item (all holds without --item)
 ```
 
-`unhold` only releases holds; it does not restart a stopped run. Run `start-continuous` afterwards, or wait for the next cron fire.
-
-`agent-router ls` truncates session IDs to their first 8 characters for column width. Other commands accept the truncated form as a prefix when there's no ambiguity. When a continuous run is active for a repo, `ls` shows a `Continuous runs:` section above the session table with status, items completed, and the active session ID. A run held by the `pacing` gate (its usage file is nearly used) shows `held_pacing` in the stop-reason column until a re-check releases it. A run held because the agent-runs disk is below `minFreeDiskGb` shows `disk_low` in the same column, with no session, until a re-check finds enough free space. Sessions belonging to a continuous run show a `[CONT]` badge in the ID column.
+`agent-router ls` truncates session IDs to their first 8 characters for column width. Other commands accept the truncated form as a prefix when there's no ambiguity. When a continuous run is active for a repo, `ls` shows a `Continuous runs:` section above the session table with status, items completed, and the active session ID. A run held by the `pacing` gate (its usage file is nearly used) shows `held_pacing` in the stop-reason column until a re-check releases it. Sessions belonging to a continuous run show a `[CONT]` badge in the ID column.
 
 ## How it works
 

@@ -15,11 +15,10 @@ import type { SessionManager, SessionHandle } from '../../src/session-mgr.js';
 import type { GitHubClient } from '../../src/github.js';
 import type { Logger } from '../../src/log.js';
 import type { AgentRouterConfig } from '../../src/config.js';
-import { makeSessionFilesStub } from './support/session-files-stub.js';
 
 const MIN = 60_000;
 const REPO_KEY = 'myorg/myrepo';
-const ROADMAP = '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n';
+const ROADMAP = '- [ ] Task A\n- [ ] Task B\n';
 
 let tmpDir: string;
 let promptFile: string;
@@ -70,14 +69,13 @@ function makeSessionMgr(): SessionManager & { createSessionCalls: Array<{ repo: 
 
 function makeConfig(): AgentRouterConfig {
   const repo = { owner: 'myorg', name: 'myrepo', continuous: true, baseBranch: 'development' };
-  return { minFreeDiskGb: 0, repos: [repo] } as unknown as AgentRouterConfig;
+  return { repos: [repo] } as unknown as AgentRouterConfig;
 }
 
 async function startedRunner(): Promise<{ mgr: ReturnType<typeof makeSessionMgr>; runner: ContinuousRunner }> {
   const mgr = makeSessionMgr();
   const runner = createContinuousRunner({
     getConfig: () => makeConfig(),
-    sessionFiles: makeSessionFilesStub(),
     sessionMgr: mgr,
     github: makeGitHub(),
     log: makeLogger(),

@@ -9,15 +9,10 @@
 import type { AgentServerDeps } from './agent-server.js';
 import type { Logger } from './log.js';
 import type { SessionBlocker, SessionManager } from './session-mgr.js';
-import { parseBlockedReport, type SessionFiles, type SessionMeta } from './session-files.js';
+import { parseBlockedReport, type SessionFiles } from './session-files.js';
 
 /** Why a `blocked` report was refused. Logged with `log.warn`; never returned to the agent. */
-export type BlockedReportRefusal =
-  | 'invalid_report'
-  | 'unknown_session'
-  | 'unreadable_meta'
-  | 'not_active'
-  | 'item_mismatch';
+export type BlockedReportRefusal = 'invalid_report' | 'unknown_session' | 'unreadable_meta' | 'not_active';
 
 export interface SessionOutcomeSinkDeps {
   sessionMgr: Pick<SessionManager, 'getActiveSession'> & SessionBlocker;
@@ -43,17 +38,13 @@ export function createSessionOutcomeSink(
 
     if (sessionMgr.getActiveSession(payload.sessionId) === null) return refuse('unknown_session');
 
-    let meta: SessionMeta;
+    let status: string;
     try {
-      meta = sessionFiles.readMeta(payload.sessionId);
+      status = sessionFiles.readMeta(payload.sessionId).status;
     } catch (err: unknown) {
       return refuse('unreadable_meta', { error: err instanceof Error ? err.message : String(err) });
     }
-    if (meta.status !== 'active') return refuse('not_active', { status: meta.status });
-    // A session the daemon gave an item can only report that item (papercuts W2 task 9.1).
-    if (blocked.item !== undefined && meta.item !== undefined && blocked.item !== meta.item) {
-      return refuse('item_mismatch', { item: blocked.item, meta_item: meta.item });
-    }
+    if (status !== 'active') return refuse('not_active', { status });
 
     sessionMgr.blockSession(payload.sessionId, blocked).catch((err: unknown) => {
       log.error('blocked_session_failed', {

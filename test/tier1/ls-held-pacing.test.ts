@@ -14,7 +14,6 @@ import type { SessionManager, SessionHandle } from '../../src/session-mgr.js';
 import type { GitHubClient } from '../../src/github.js';
 import type { Logger } from '../../src/log.js';
 import type { AgentRouterConfig } from '../../src/config.js';
-import { makeSessionFilesStub } from './support/session-files-stub.js';
 
 const REPO_KEY = 'myorg/myrepo';
 
@@ -33,7 +32,7 @@ function makeGitHub(): GitHubClient {
     getPullState: vi.fn().mockRejectedValue(new Error('not used')),
     mergePullRequest: vi.fn().mockRejectedValue(new Error('not used')),
     getCheckRunsForRef: vi.fn().mockResolvedValue([]),
-    getFileContents: vi.fn().mockResolvedValue('### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n'),
+    getFileContents: vi.fn().mockResolvedValue('- [ ] Task A\n- [ ] Task B\n'),
   };
 }
 
@@ -50,7 +49,6 @@ function makeSessionMgr(): SessionManager {
 
 function makeConfig(pacingFilePath?: string): AgentRouterConfig {
   const config: Record<string, unknown> = {
-    minFreeDiskGb: 0,
     repos: [{ owner: 'myorg', name: 'myrepo', continuous: true, baseBranch: 'development' }],
   };
   if (pacingFilePath !== undefined) {
@@ -79,7 +77,6 @@ afterEach(() => {
 function runnerWith(config: AgentRouterConfig): ContinuousRunner {
   return createContinuousRunner({
     getConfig: () => config,
-    sessionFiles: makeSessionFilesStub(),
     sessionMgr: makeSessionMgr(),
     github: makeGitHub(),
     log: makeLogger(),

@@ -3714,3 +3714,28 @@ the AgentRouter member workspace (seed, path, decoded value and replay output).
   proof returns 401 `invalid_identity`; both pass 100 runs.
 
 **Acceptance.** ROADMAP item 204 is ticked. `npm run typecheck` and `npm test` pass.
+
+### P2.78 — Remove queue and ROADMAP logic from the daemon (T-007)
+
+**Why.** Agent Router runs the prompt it is given and should not know about ROADMAP files, checklist items, holds, or selection. The never-deployed PRs #273–#282, #284, #285 added item parsing (`one-shot-item.ts`), holds derivation (`holds.ts`), disk-hold phases in the runner, unhold CLI, and item-specific blocked metadata. Removing them restores the live codebase to the 4378ef4 baseline, then enables a prompt-driven generic loop.
+
+**What changes.**
+
+- **PR-1:** Revert #273–#282, #284, #285 (12 PRs, ~3,760 lines out, ~155 lines in, 50 files), keeping the runner and ROADMAP.md as they are. Hand resolutions in `src/index.ts`, `README.md`, and `continuous-runner.ts` are verified; 250 Tier 1/2 test files, 2,927 tests all pass. Mark the 12 corresponding ROADMAP items as `(reverted in T-007 PR-1)` and add `### 211. ROADMAP grammar` as superseded.
+- **Prompt phase A:** Update Edit Director and Agent Router prompts to handle drained queues (`no_work`) and reword the hand-off sentence so it does not mention items or ROADMAP. Deploy D1 with the never-deployed but prompt-agnostic KEEP PRs (#250–#258, #260–#272, #283, #286–#288).
+- **PR-2:** Scrub item/ROADMAP wording from the KEEP set: `GREEN_PR_PROMPT_TEXT`, `blocked.item` / `released_at` / `ITEM_ID_PATTERN` in session files, `report_outcome` schema, and prompt references. ~10 files, ~150 lines.
+- **Spec + PR-3:** Generic loop spec (`.kiro/specs/generic-run-loop/`), then runner rewrite (~600 → ~350 lines), disk gate rebuild, closed-union renames (`item_failed` → `session_not_merged`, `items_completed` → `sessions_merged`), and full Tier 1/2 test rewrite (~40 files, 2 sessions).
+- **PR-4:** Delete `roadmap.ts`, `roadmap-importer.ts`, config `roadmapPath` and `roadmap` blocks, their 4 test files, and UPDATE README.md / PRODUCT.md text. ~10 files, ~900 lines net.
+- **Deploy D2:** Deploy the branch with PR-3 and PR-4. Operator prompt and tooling changes for the new stop reasons live outside Agent Router.
+
+**Mini spec.**
+
+- Tier 1 + Tier 2 coverage for all four PRs; property tests for the loop backoff and `no_progress` replacement; regression cases for the scraper wordings.
+- `roadmap-importer.ts` and its 2 test files are removed. The `'roadmap'` value in `TaskSource` is left in place per the plan's note (SQLite CHECK constraint requires a table rebuild).
+- The cron runner (continuous runner) is replaced by a generic loop that re-runs the same prompt file after each `merged` session, with backoff and `repeated_failure` rules intact, but without any ROADMAP fetch.
+- All external stop-reason references (`queue_empty`, `no_progress`, `roadmap_fetch_failed`, `unchecked_count_at_spawn`, `roadmapPath`) are removed from the runner, CLI DTO, IPC ops, and web API types.
+- Config: `roadmapPath` and the `roadmap` config block are accepted with a deprecation warning for one release, then fail.
+
+**Acceptance.** All four ROADMAP items are ticked, the 28 affected test files are updated or removed, `npm run typecheck` and `npm test` pass (Tier 1 + Tier 2), and `git grep` for queue/ROADMAP terms in `src/` + `bin/` falls below the live baseline.
+
+**This BACKLOG entry covers the planning and documentation work. The actual implementation will proceed as four separate PRs (PR-1 through PR-4), each with its own Tier 1 and Tier 2 tests, per the delivery order.**

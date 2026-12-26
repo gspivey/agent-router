@@ -15,11 +15,10 @@ import type { SessionManager, SessionHandle } from '../../src/session-mgr.js';
 import type { GitHubClient } from '../../src/github.js';
 import type { Logger } from '../../src/log.js';
 import type { AgentRouterConfig, RepoConfig } from '../../src/config.js';
-import { makeSessionFilesStub } from './support/session-files-stub.js';
 
 const MIN = 60_000;
 const REPO_KEY = 'myorg/myrepo';
-const ROADMAP = '### 1.\n- [ ] Task A\n### 2.\n- [ ] Task B\n';
+const ROADMAP = '- [ ] Task A\n- [ ] Task B\n';
 
 function makeLogger(): Logger & { warn: ReturnType<typeof vi.fn>; info: ReturnType<typeof vi.fn> } {
   return {
@@ -55,7 +54,7 @@ function makeSessionMgr(): SessionManager & { createSessionCalls: Array<{ repo: 
 function makeConfig(opts: { pacingFilePath?: string; adapterType?: 'opencode' } = {}): AgentRouterConfig {
   const repo: Record<string, unknown> = { owner: 'myorg', name: 'myrepo', continuous: true, baseBranch: 'development' };
   if (opts.adapterType !== undefined) repo['adapter'] = { type: opts.adapterType };
-  const config: Record<string, unknown> = { minFreeDiskGb: 0, repos: [repo] };
+  const config: Record<string, unknown> = { repos: [repo] };
   if (opts.pacingFilePath !== undefined) {
     config['pacing'] = { pacingFilePath: opts.pacingFilePath, pauseAt5h: 0.9, pauseAt7d: 0.9 };
   }
@@ -91,7 +90,6 @@ function build(config: AgentRouterConfig, log: Logger = makeLogger(), github: Gi
   const mgr = makeSessionMgr();
   const runner = createContinuousRunner({
     getConfig: () => config,
-    sessionFiles: makeSessionFilesStub(),
     sessionMgr: mgr,
     github,
     log,
@@ -160,7 +158,7 @@ describe('pacing hold: first spawn', () => {
     const github = makeGitHub();
     (github.getFileContents as ReturnType<typeof vi.fn>)
       .mockResolvedValueOnce(ROADMAP)
-      .mockResolvedValue('### 1.\n- [x] Task A\n### 2.\n- [ ] Task B\n');
+      .mockResolvedValue('- [x] Task A\n- [ ] Task B\n');
     const { mgr, runner } = build(makeConfig({ pacingFilePath: pacingPath }), makeLogger(), github);
     await startHeld(runner); // not blocked: first session created
     expect(mgr.createSessionCalls).toHaveLength(1);
