@@ -1056,7 +1056,6 @@ async function main(): Promise<void> {
     agentRunsDir: config.reaper.agentRunsDir,
     continuousRunner,
     getConfig: () => configHolder.current,
-    blockedReleaseWriter: sessionFiles,
   });
   await cliServer.start();
   log.info('CLI IPC server listening', { socketPath });
