@@ -611,6 +611,54 @@ describe('sweep logic', () => {
     reaper.shutdown();
   });
 
+  it('marks a missing worktree as reaped without logging an error', () => {
+    const agentRunsDir = path.join(tmpDir, 'agent-runs');
+    fs.mkdirSync(agentRunsDir);
+
+    // Create a session that's past the grace period with a worktree path
+    // that does NOT exist as a directory.
+    sessionFiles.createSession('gone-1', 'test');
+    sessionFiles.updateMeta('gone-1', {
+      status: 'completed',
+      completed_at: 100,
+      termination_reason: 'completed',
+      terminal_at: 100,
+    });
+
+    const wtPath = path.join(agentRunsDir, 'already-gone');
+    // Do NOT create wtPath — it does not exist.
+    sessionFiles.updateMeta('gone-1', { worktree_path: wtPath });
+
+    // Collect error logs
+    const errors: string[] = [];
+    const errLogger = {
+      info: nopLogger().info,
+      warn: nopLogger().warn,
+      error: (msg: string) => { errors.push(msg); },
+      debug: nopLogger().debug,
+      child: () => errLogger,
+    } as unknown as Logger;
+
+    const nowMs = (100 + 3601) * 1000; // Just past 1h grace
+
+    const reaper = createReaper({
+      config: { enabled: true, gracePeriodMinutes: 60, retentionDays: 30, agentRunsDir, sweepIntervalMinutes: 60 },
+      sessionFiles,
+      isActive: () => false,
+      log: errLogger,
+      now: () => nowMs,
+    });
+
+    reaper.start();
+    reaper.shutdown();
+
+    // The missing worktree should be marked as reaped.
+    expect(sessionFiles.readMeta('gone-1').worktree_reaped_at).toBeTypeOf('number');
+
+    // The error log must NOT contain the "outside agentRunsDir" message.
+    expect(errors).not.toContain('Worktree path outside agentRunsDir, skipping');
+  });
+
   it('skips active sessions', () => {
     const agentRunsDir = path.join(tmpDir, 'agent-runs');
     fs.mkdirSync(agentRunsDir);
