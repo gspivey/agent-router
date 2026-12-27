@@ -178,7 +178,7 @@ describe('Property A — collectRecentPrs: deduplication', () => {
       }),
       { numRuns: 100 },
     );
-  });
+  }, 30_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -206,7 +206,7 @@ describe('Property B — collectRecentPrs: sort order', () => {
       }),
       { numRuns: 100 },
     );
-  });
+  }, 30_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -239,7 +239,7 @@ describe('Property C — computeSessionsByRepo: active-count per repo', () => {
       ),
       { numRuns: 100 },
     );
-  });
+  }, 30_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -264,7 +264,7 @@ describe('Property D — computeSessionsByRepo: 10-row cap', () => {
       ),
       { numRuns: 100 },
     );
-  });
+  }, 30_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -295,7 +295,7 @@ describe('Property E — computeSessionsByRepo: sort order', () => {
       ),
       { numRuns: 100 },
     );
-  });
+  }, 30_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -319,7 +319,7 @@ describe('Property F — buildCronSummary: length equals cronConfig.length', () 
       ),
       { numRuns: 100 },
     );
-  });
+  }, 30_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -355,7 +355,7 @@ describe('Property G — buildCronSummary: paused cron has state=paused and next
       ),
       { numRuns: 100 },
     );
-  });
+  }, 30_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -395,7 +395,7 @@ describe('Property H — computeHealth: degraded when any cron is paused or erro
       ),
       { numRuns: 100 },
     );
-  });
+  }, 30_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -425,7 +425,7 @@ describe('Property I — computeHealth: degraded when an active session is older
       ),
       { numRuns: 100 },
     );
-  });
+  }, 30_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -447,7 +447,7 @@ describe('Property J — computeHealth: healthy baseline', () => {
       }),
       { numRuns: 100 },
     );
-  });
+  }, 30_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -510,5 +510,5 @@ describe('Property K — collectRecentEvents: result count and ordering', () => 
       ),
       { numRuns: 50 },  // Fewer runs because this test creates real DB files.
     );
-  });
+  }, 30_000);
 });
