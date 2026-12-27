@@ -267,6 +267,14 @@ export function createReaper(deps: {
   let shuttingDown = false;
 
   function deleteWorktree(sessionId: string, worktreePath: string): boolean {
+    // A worktree that is already gone has nothing to delete. Record it as reaped so later sweeps stop
+    // retrying it (isStrictChild cannot validate a path that does not exist).
+    if (!fs.existsSync(worktreePath)) {
+      sessionFiles.writeWorktreeReapedAt(sessionId, Math.floor(now() / 1000));
+      log.info('Worktree already gone, marked reaped', { sessionId, path: worktreePath });
+      return false;
+    }
+
     // Safety: validate path is a strict child of agentRunsDir
     try {
       if (!isStrictChild(worktreePath, resolvedParent)) {
@@ -276,11 +284,6 @@ export function createReaper(deps: {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       log.error('Path validation failed', { sessionId, path: worktreePath, error: msg });
-      return false;
-    }
-
-    if (!fs.existsSync(worktreePath)) {
-      log.debug('Worktree already deleted', { sessionId, path: worktreePath });
       return false;
     }
 
